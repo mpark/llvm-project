@@ -6,10 +6,13 @@
 //
 //===----------------------------------------------------------------------===//
 
-// UNSUPPORTED: c++03, c++11, c++14, c++17, c++20, c++23
+// UNSUPPORTED: c++03, c++11, c++14, c++17, c++20, c++23, c++26
 
 // ADDITIONAL_COMPILE_FLAGS: -fpattern-matching
 
+#include <chrono>
+#include <compare>
+#include <optional>
 #include <string>
 #include <variant>
 
@@ -35,4 +38,133 @@ int dependent_maybe_useful_alternative(V value) {
 
 int instantiate_dependent_maybe_useful_alternative() {
   return dependent_maybe_useful_alternative(std::variant<int, std::string>(1));
+}
+
+int missing_partial_ordering(std::partial_ordering value) {
+  return value match { // expected-error {{match expression is not exhaustive; example of a missing case: std::partial_ordering::unordered}}
+    case std::partial_ordering::less => -1;
+    case std::partial_ordering::equivalent => 0;
+    case std::partial_ordering::greater => 1;
+  };
+}
+
+struct ReflectedChoice {
+  unsigned value;
+};
+
+consteval std::alternative_info reflected_choice_state(unsigned value) {
+  return std::meta::reflect_constant(ReflectedChoice{value});
+}
+
+template <>
+struct std::alternative_traits<ReflectedChoice> {
+  static constexpr alternative_info alternatives[] = {
+      reflected_choice_state(0), reflected_choice_state(1),
+      reflected_choice_state(2)};
+  static constexpr bool has_residual_states = false;
+
+  static constexpr unsigned index(ReflectedChoice value) noexcept {
+    return value.value;
+  }
+};
+
+int missing_anonymous_reflected_state(ReflectedChoice value) {
+  return value match { // expected-error {{match expression is not exhaustive; example of a missing case: ReflectedChoice{2}}}
+    case ReflectedChoice{0} => 0;
+    case ReflectedChoice{1} => 1;
+  };
+}
+
+struct UnsignedValueChoice {
+  unsigned value;
+};
+
+consteval std::alternative_info unsigned_choice_state(unsigned value) {
+  return std::meta::reflect_constant(value);
+}
+
+template <>
+struct std::alternative_traits<UnsignedValueChoice> {
+  static constexpr alternative_info alternatives[] = {unsigned_choice_state(1),
+                                                       unsigned_choice_state(2)};
+  static constexpr bool has_residual_states = false;
+
+  static constexpr unsigned index(UnsignedValueChoice value) noexcept {
+    return value.value - 1;
+  }
+};
+
+int missing_anonymous_unsigned_state(UnsignedValueChoice value) {
+  return value match { // expected-error {{match expression is not exhaustive; example of a missing case: 2U}}
+    case 1U => 0;
+  };
+}
+
+struct NamedChoice {
+  unsigned value;
+};
+
+inline constexpr NamedChoice NamedFirst{0};
+inline constexpr NamedChoice NamedSecond{1};
+
+consteval std::alternative_info named_choice_state(bool second) {
+  return second ? ^^NamedSecond : ^^NamedFirst;
+}
+
+template <>
+struct std::alternative_traits<NamedChoice> {
+  static constexpr alternative_info alternatives[] = {named_choice_state(false),
+                                                       named_choice_state(true)};
+  static constexpr bool has_residual_states = false;
+
+  static constexpr unsigned index(NamedChoice value) noexcept {
+    return value.value;
+  }
+};
+
+int missing_named_state_from_helper(NamedChoice value) {
+  return value match { // expected-error {{match expression is not exhaustive; example of a missing case: NamedSecond}}
+    case NamedChoice{0} => 0;
+  };
+}
+
+int duplicate_strong_ordering_alias(std::strong_ordering value) {
+  return value match {
+    case std::strong_ordering::less => -1;
+    case std::strong_ordering::equal => 0;
+    case std::strong_ordering::equivalent => 0; // expected-error {{match case is redundant}}
+    case std::strong_ordering::greater => 1;
+  };
+}
+
+int duplicate_weekday_alias(std::chrono::weekday value) {
+  return value match {
+    case std::chrono::Sunday => 0;
+    case std::chrono::weekday{7} => 1; // expected-error {{match case is redundant}}
+    case _ => 2;
+  };
+}
+
+int duplicate_optional_empty_state(std::optional<int> value) {
+  return value match {
+    case std::nullopt => 0;
+    case {} => 1; // expected-error {{match case is redundant}}
+    case { int number } => number;
+  };
+}
+
+int missing_month(std::chrono::month value) {
+  return value match { // expected-error {{match expression is not exhaustive}}
+    case std::chrono::January => 1;
+    case std::chrono::February => 2;
+    case std::chrono::March => 3;
+    case std::chrono::April => 4;
+    case std::chrono::May => 5;
+    case std::chrono::June => 6;
+    case std::chrono::July => 7;
+    case std::chrono::August => 8;
+    case std::chrono::September => 9;
+    case std::chrono::October => 10;
+    case std::chrono::November => 11;
+  };
 }
