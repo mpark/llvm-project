@@ -13,6 +13,7 @@
 
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/MatchPattern.h"
+#include "clang/AST/TemplateBase.h"
 #include "clang/AST/Type.h"
 #include "clang/Sema/Sema.h"
 
@@ -55,6 +56,9 @@ struct CtorKey {
   unsigned AlternativeIndex = 0;
   SmallVector<QualType, 4> AlternativeTypes;
   SmallVector<unsigned char, 4> ProjectableAlternatives;
+  SmallVector<unsigned char, 4> EmptyAlternatives;
+  SmallVector<Expr *, 4> AlternativeValues;
+  SmallVector<const ValueDecl *, 4> AlternativeValueDeclarations;
   bool IsExhaustive = true;
   QualType OpenAlternativeType;
   bool OpenAlternativeHasEmpty = false;
@@ -113,6 +117,9 @@ struct CtorKey {
   static CtorKey alternativeCtor(QualType OwnerType, unsigned Index,
                                  ArrayRef<QualType> Types,
                                  ArrayRef<unsigned char> Projectable,
+                                 ArrayRef<unsigned char> Empty,
+                                 ArrayRef<Expr *> Values,
+                                 ArrayRef<const ValueDecl *> ValueDeclarations,
                                  bool IsExhaustive) {
     CtorKey C;
     C.K = Alternative;
@@ -120,6 +127,10 @@ struct CtorKey {
     C.AlternativeIndex = Index;
     C.AlternativeTypes.append(Types.begin(), Types.end());
     C.ProjectableAlternatives.append(Projectable.begin(), Projectable.end());
+    C.EmptyAlternatives.append(Empty.begin(), Empty.end());
+    C.AlternativeValues.append(Values.begin(), Values.end());
+    C.AlternativeValueDeclarations.append(ValueDeclarations.begin(),
+                                          ValueDeclarations.end());
     C.IsExhaustive = IsExhaustive;
     return C;
   }
@@ -402,6 +413,18 @@ CoveragePatterns makePatterns(Sema &S, MatchPattern *Pattern,
   case MatchPattern::ExpressionPatternClass: {
     auto *P = static_cast<ExpressionPattern *>(Pattern);
     const MatchPatternInfo *Info = Instantiation->find(P);
+    if (Info && Info->IsAlternativeValuePattern) {
+      CoveragePatterns Results;
+      for (unsigned Index : Info->SelectedAlternatives)
+        Results.push_back(CoveragePattern::ctor(
+            CtorKey::alternativeCtor(
+                Info->AlternativeProviderType, Index, Info->AlternativeTypes,
+                Info->ProjectableAlternatives, Info->EmptyAlternatives,
+                Info->AlternativeValues, Info->AlternativeValueDeclarations,
+                Info->IsExhaustive),
+            P->getBeginLoc()));
+      return Results;
+    }
     if (auto Constants = constantPatternsFor(
             S, Info ? Info->Condition : nullptr, Type, P->getBeginLoc()))
       return std::move(*Constants);
@@ -485,7 +508,9 @@ CoveragePatterns makePatterns(Sema &S, MatchPattern *Pattern,
     for (unsigned Index : Info->SelectedAlternatives) {
       CtorKey C = CtorKey::alternativeCtor(
           Info->AlternativeProviderType, Index, Info->AlternativeTypes,
-          Info->ProjectableAlternatives, Info->IsExhaustive);
+          Info->ProjectableAlternatives, Info->EmptyAlternatives,
+          Info->AlternativeValues, Info->AlternativeValueDeclarations,
+          Info->IsExhaustive);
       CoveragePattern Result =
           CoveragePattern::ctor(std::move(C), P->getBeginLoc());
       if (!Info->ProjectableAlternatives[Index] || !P->getSubPattern()) {
@@ -772,7 +797,9 @@ constructorsForType(Sema &S, QualType Type, ArrayRef<PatternRow> Matrix,
     for (unsigned I = 0; I < P.C.AlternativeTypes.size(); ++I)
       Ctors.push_back(CtorKey::alternativeCtor(
           P.C.AlternativeOwnerType, I, P.C.AlternativeTypes,
-          P.C.ProjectableAlternatives, P.C.IsExhaustive));
+          P.C.ProjectableAlternatives, P.C.EmptyAlternatives,
+          P.C.AlternativeValues, P.C.AlternativeValueDeclarations,
+          P.C.IsExhaustive));
     // A protocol can advertise an out-of-range state, such as a valueless
     // variant, without making that state required for exhaustiveness.
     if (Domain == ConstructorDomain::RequiredAndResidual && !P.C.IsExhaustive)
@@ -1011,6 +1038,29 @@ std::string printTypePattern(ASTContext &Context, QualType Type) {
   return Type.getAsString(Context.getPrintingPolicy());
 }
 
+std::string printExpressionPattern(ASTContext &Context, const Expr *E) {
+  std::string Result;
+  llvm::raw_string_ostream OS(Result);
+  PrintingPolicy Policy = Context.getPrintingPolicy();
+  Policy.FullyQualifiedName = true;
+  Policy.UseEnumerators = true;
+  if (const auto *Constant = dyn_cast<ConstantExpr>(E);
+      Constant && Constant->hasAPValueResult()) {
+    const auto *Opaque = dyn_cast<OpaqueValueExpr>(Constant->getSubExpr());
+    if (Opaque && !Opaque->getSourceExpr()) {
+      TemplateArgument Value(Context, E->getType(),
+                             Constant->getAPValueResult());
+      if (Value.getKind() == TemplateArgument::StructuralValue &&
+          E->getType()->isRecordType())
+        E->getType().getUnqualifiedType().print(OS, Policy);
+      Value.print(Policy, OS, /*IncludeType=*/true);
+      return Result;
+    }
+  }
+  E->printPretty(OS, nullptr, Policy);
+  return Result;
+}
+
 std::string printWitnessPattern(ASTContext &Context, ArrayRef<CtorKey> Witness,
                                 unsigned &Offset) {
   if (Offset == Witness.size())
@@ -1018,6 +1068,18 @@ std::string printWitnessPattern(ASTContext &Context, ArrayRef<CtorKey> Witness,
 
   const CtorKey &C = Witness[Offset++];
   if (C.K == CtorKey::Alternative) {
+    if (C.EmptyAlternatives[C.AlternativeIndex])
+      return "{}";
+    if (C.AlternativeIndex < C.AlternativeValueDeclarations.size()) {
+      const ValueDecl *Declaration =
+          C.AlternativeValueDeclarations[C.AlternativeIndex];
+      if (Declaration && !Declaration->getDeclName().isEmpty())
+        return Declaration->getQualifiedNameAsString();
+    }
+    if (C.AlternativeIndex < C.AlternativeValues.size() &&
+        C.AlternativeValues[C.AlternativeIndex])
+      return printExpressionPattern(Context,
+                                    C.AlternativeValues[C.AlternativeIndex]);
     if (C.ProjectableAlternatives[C.AlternativeIndex]) {
       if (Offset < Witness.size() && Witness[Offset].K == CtorKey::Wildcard) {
         ++Offset;
@@ -1028,7 +1090,7 @@ std::string printWitnessPattern(ASTContext &Context, ArrayRef<CtorKey> Witness,
       }
       return "{ " + printWitnessPattern(Context, Witness, Offset) + " }";
     }
-    return "{}";
+    return "{ .[" + llvm::utostr(C.AlternativeIndex) + "] }";
   }
   if (C.K == CtorKey::OpenAlternative) {
     if (Offset < Witness.size() && Witness[Offset].K == CtorKey::Wildcard) {

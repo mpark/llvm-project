@@ -2644,6 +2644,14 @@ bool constant_of(APValue &Result, ASTContext &C, MetaActions &Meta,
   if (!Evaluator(RV, Args[0], true))
     return true;
 
+  return Metafunction::EvaluateConstantOf(Result, C, RV, std::move(Evaluator),
+                                          std::move(Diagnoser), Range);
+}
+
+bool Metafunction::EvaluateConstantOf(APValue &Result, ASTContext &C,
+                                      const APValue &RV, EvalFn Evaluator,
+                                      DiagFn Diagnoser, SourceRange Range) {
+  assert(RV.isReflection());
   switch (RV.getReflectionKind()) {
   case ReflectionKind::Value:
     return SetAndSucceed(Result, RV);

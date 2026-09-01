@@ -86,6 +86,13 @@ public:
   // Get a pointer to the metafunction with the given ID.
   // Returns true in the case of error (i.e., no such metafunction exists).
   static bool Lookup(unsigned ID, const Metafunction *&result);
+
+  /// Evaluate constant_of for an already evaluated reflection.
+  /// Returns true on failure.
+  static bool EvaluateConstantOf(APValue &Result, ASTContext &C,
+                                 const APValue &Reflection,
+                                 EvaluateFn Evaluator, DiagnoseFn Diagnoser,
+                                 SourceRange Range);
 };
 
 } // namespace clang
