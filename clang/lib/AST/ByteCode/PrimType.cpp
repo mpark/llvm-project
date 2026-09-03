@@ -13,7 +13,7 @@
 #include "Floating.h"
 #include "IntegralAP.h"
 #include "MemberPointer.h"
-#include "Reflect.h"
+#include "Pointer.h"
 
 using namespace clang;
 using namespace clang::interp;
