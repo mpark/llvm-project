@@ -60,6 +60,7 @@ struct CtorKey {
   SmallVector<Expr *, 4> AlternativeValues;
   SmallVector<const ValueDecl *, 4> AlternativeValueDeclarations;
   bool IsExhaustive = true;
+  bool HasParameterizedIndexName = false;
   QualType OpenAlternativeType;
   bool OpenAlternativeHasEmpty = false;
 
@@ -120,7 +121,8 @@ struct CtorKey {
                                  ArrayRef<unsigned char> Empty,
                                  ArrayRef<Expr *> Values,
                                  ArrayRef<const ValueDecl *> ValueDeclarations,
-                                 bool IsExhaustive) {
+                                 bool IsExhaustive,
+                                 bool HasParameterizedIndexName) {
     CtorKey C;
     C.K = Alternative;
     C.AlternativeOwnerType = OwnerType;
@@ -132,6 +134,7 @@ struct CtorKey {
     C.AlternativeValueDeclarations.append(ValueDeclarations.begin(),
                                           ValueDeclarations.end());
     C.IsExhaustive = IsExhaustive;
+    C.HasParameterizedIndexName = HasParameterizedIndexName;
     return C;
   }
 
@@ -428,7 +431,8 @@ CoveragePatterns makePatterns(Sema &S, MatchPattern *Pattern,
                 Info->AlternativeTraitsType, Index, Info->AlternativeTypes,
                 Info->ProjectableAlternatives, Info->EmptyAlternatives,
                 Info->AlternativeValues, Info->AlternativeValueDeclarations,
-                Info->IsExhaustive),
+                Info->IsExhaustive,
+                Info->HasParameterizedIndexName),
             P->getBeginLoc()));
       return Results;
     }
@@ -541,7 +545,8 @@ CoveragePatterns makePatterns(Sema &S, MatchPattern *Pattern,
           Info->AlternativeTraitsType, Index, Info->AlternativeTypes,
           Info->ProjectableAlternatives, Info->EmptyAlternatives,
           Info->AlternativeValues, Info->AlternativeValueDeclarations,
-          Info->IsExhaustive);
+          Info->IsExhaustive,
+          Info->HasParameterizedIndexName);
       CoveragePattern Result =
           CoveragePattern::ctor(std::move(C), P->getBeginLoc());
       if (!Info->ProjectableAlternatives[Index] || !P->getSubPattern()) {
@@ -828,7 +833,8 @@ constructorsForType(Sema &S, QualType Type, ArrayRef<PatternRow> Matrix,
           P.C.AlternativeOwnerType, I, P.C.AlternativeTypes,
           P.C.ProjectableAlternatives, P.C.EmptyAlternatives,
           P.C.AlternativeValues, P.C.AlternativeValueDeclarations,
-          P.C.IsExhaustive));
+          P.C.IsExhaustive,
+          P.C.HasParameterizedIndexName));
     // A protocol can advertise an out-of-range state, such as a valueless
     // variant, without making that state required for exhaustiveness.
     if (Domain == ConstructorDomain::RequiredAndResidual && !P.C.IsExhaustive)
@@ -1072,7 +1078,9 @@ std::string printWitnessPattern(ASTContext &Context, ArrayRef<CtorKey> Witness,
       }
       return "{ " + printWitnessPattern(Context, Witness, Offset) + " }";
     }
-    return "{ .[" + llvm::utostr(C.AlternativeIndex) + "] }";
+    if (C.HasParameterizedIndexName)
+      return "{ .index<" + llvm::utostr(C.AlternativeIndex) + "> }";
+    return "_";
   }
   if (C.K == CtorKey::OpenAlternative) {
     if (Offset < Witness.size() && Witness[Offset].K == CtorKey::Wildcard) {
