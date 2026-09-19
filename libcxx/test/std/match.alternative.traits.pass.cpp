@@ -50,6 +50,10 @@ constexpr std::alternative_info index_only_state;
 static_assert(index_only_state.info == std::meta::info{});
 static_assert(!index_only_state.empty);
 
+constexpr std::alternative_info anonymous_empty_state{{}, /*empty=*/true};
+static_assert(anonymous_empty_state.info == std::meta::info{});
+static_assert(anonymous_empty_state.empty);
+
 inline constexpr int named_value_label = 7;
 constexpr std::alternative_info named_value_state{^^named_value_label};
 static_assert(named_value_state.info == ^^named_value_label);
