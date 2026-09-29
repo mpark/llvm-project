@@ -7338,7 +7338,7 @@ getRefPtrIfDeclareTarget(Value value,
             gOp.getSymName());
 
       return moduleTranslation.getLLVMModule()->getNamedValue(
-          (gOp.getSymName().str() + suffix.str()).str());
+          gOp.getSymName().str() + suffix.str());
     }
   }
   return nullptr;

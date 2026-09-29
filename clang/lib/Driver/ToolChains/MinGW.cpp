@@ -554,7 +554,8 @@ toolchains::MinGW::MinGW(const Driver &D, const llvm::Triple &Triple,
     SubdirName = CandidateSubdir;
 
   getFilePaths().push_back(
-      (Base + SubdirName + llvm::sys::path::get_separator() + "lib").str());
+      (Twine(Base) + SubdirName + llvm::sys::path::get_separator() + "lib")
+          .str());
 
   // Gentoo
   tools::addPathIfExists(
@@ -746,7 +747,8 @@ void toolchains::MinGW::AddClangSystemIncludeArgs(const ArgList &DriverArgs,
                        "include");
 
   std::string GentooInclude =
-      (Base + SubdirName + llvm::sys::path::get_separator() + "usr/include")
+      (Twine(Base) + SubdirName + llvm::sys::path::get_separator() +
+       "usr/include")
           .str();
   if (getVFS().exists(GentooInclude))
     addSystemInclude(DriverArgs, CC1Args, GentooInclude);
@@ -822,8 +824,8 @@ void toolchains::MinGW::AddClangCXXStdlibIncludeArgs(
 
   switch (GetCXXStdlibType(DriverArgs)) {
   case ToolChain::CST_Libcxx: {
-    std::string TargetDir = (Base + "include" + Slash + getTripleString() +
-                             Slash + "c++" + Slash + "v1")
+    std::string TargetDir = (Twine(Base) + "include" + Slash +
+                             getTripleString() + Slash + "c++" + Slash + "v1")
                                 .str();
     if (getDriver().getVFS().exists(TargetDir))
       addSystemInclude(DriverArgs, CC1Args, TargetDir);
