@@ -28,6 +28,7 @@ add_clang_unittest(ASTTests
   ExternalASTSourceTest.cpp
   FunctionFeatureMapTest.cpp
   LambdaDependencyTest.cpp
+  MatchTest.cpp
   NamedDeclPrinterTest.cpp
   ProfilingTest.cpp
   QualTypeNamesTest.cpp
