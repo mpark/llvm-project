@@ -22,6 +22,10 @@
 
 namespace clang {
 
+/// Look up a complete specialization of a standard-library class template.
+QualType getStdTypeTrait(Sema &S, SourceLocation Loc, StringRef Trait,
+                         TemplateArgumentListInfo &Args, unsigned DiagID);
+
 inline bool
 FTIHasSingleVoidParameter(const DeclaratorChunk::FunctionTypeInfo &FTI) {
   return FTI.NumParams == 1 && !FTI.isVariadic &&

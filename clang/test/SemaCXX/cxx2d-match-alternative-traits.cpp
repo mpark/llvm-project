@@ -1136,6 +1136,15 @@ bool invalid_direct_alternative(ChoicePair pair) {
 
 struct NoTraits {};
 
+struct EqualityOnly {
+  int value;
+  friend constexpr bool operator==(int expected, const EqualityOnly &subject) {
+    return expected == subject.value;
+  }
+};
+static_assert(match(EqualityOnly{3}, case 3));
+static_assert(!match(EqualityOnly{3}, case 4));
+
 int missing_traits(NoTraits value) {
   return match (value) {
     case { NoTraits copy } => 0; // expected-error {{implicit instantiation of undefined template 'std::alternative_traits<NoTraits>'}}

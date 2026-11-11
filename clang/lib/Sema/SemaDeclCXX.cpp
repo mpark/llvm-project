@@ -1181,8 +1181,9 @@ static std::string printTemplateArgs(const PrintingPolicy &PrintingPolicy,
   return std::string(OS.str());
 }
 
-static QualType getStdTrait(Sema &S, SourceLocation Loc, StringRef Trait,
-                            TemplateArgumentListInfo &Args, unsigned DiagID) {
+QualType clang::getStdTypeTrait(Sema &S, SourceLocation Loc, StringRef Trait,
+                                TemplateArgumentListInfo &Args,
+                                unsigned DiagID) {
   auto DiagnoseMissing = [&] {
     if (DiagID)
       S.Diag(Loc, DiagID) << printTemplateArgs(S.Context.getPrintingPolicy(),
@@ -1264,7 +1265,7 @@ static IsTupleLike isTupleLike(Sema &S, SourceLocation Loc, QualType T,
   TemplateArgumentListInfo Args(Loc, Loc);
   Args.addArgument(getTrivialTypeTemplateArgument(S, Loc, T));
 
-  QualType TraitTy = getStdTrait(S, Loc, "tuple_size", Args, /*DiagID=*/0);
+  QualType TraitTy = getStdTypeTrait(S, Loc, "tuple_size", Args, /*DiagID=*/0);
   if (TraitTy.isNull())
     return IsTupleLike::NotTupleLike;
 
@@ -1328,8 +1329,8 @@ static QualType getTupleLikeElementType(Sema &S, SourceLocation Loc,
   Args.addArgument(getTrivialTypeTemplateArgument(S, Loc, T));
 
   QualType TraitTy =
-      getStdTrait(S, Loc, "tuple_element", Args,
-                  diag::err_decomp_decl_std_tuple_element_not_specialized);
+      getStdTypeTrait(S, Loc, "tuple_element", Args,
+                      diag::err_decomp_decl_std_tuple_element_not_specialized);
   if (TraitTy.isNull())
     return QualType();
 
