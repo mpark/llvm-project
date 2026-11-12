@@ -3,7 +3,7 @@
 // RUN: %clang_cc1 -std=c++2d -triple x86_64-unknown-unknown -fpattern-matching -O1 -emit-llvm %s -o - | FileCheck %s --check-prefix=OPT
 
 // CHECK-LABEL: define dso_local noundef zeroext i1 @_Z18scalar_bool_resultb(
-// CHECK-SAME: i1 noundef zeroext [[VALUE:%.*]]) #[[ATTR0:[0-9]+]] {
+// CHECK-SAME: i1 noundef [[VALUE:%.*]]) #[[ATTR0:[0-9]+]] {
 // CHECK-NEXT:  [[ENTRY:.*:]]
 // CHECK-NEXT:    [[VALUE_ADDR:%.*]] = alloca i8, align 1
 // CHECK-NEXT:    [[TMP0:%.*]] = alloca ptr, align 8
@@ -21,12 +21,12 @@
 // CHECK-NEXT:    store i8 1, ptr [[MATCH_SELECT_RESULT]], align 1
 // CHECK-NEXT:    br label %[[MATCH_SELECT_END:.*]]
 // CHECK:       [[MATCH_DECISION_FAILURE]]:
-// CHECK-NEXT:    br label %[[MATCH_SELECT_ACTION:.*]]
-// CHECK:       [[MATCH_SELECT_ACTION]]:
+// CHECK-NEXT:    br label %[[MATCH_SELECT_SHARED_ACTION:.*]]
+// CHECK:       [[MATCH_SELECT_SHARED_ACTION]]:
 // CHECK-NEXT:    store i8 0, ptr [[MATCH_SELECT_RESULT]], align 1
 // CHECK-NEXT:    br label %[[MATCH_SELECT_END]]
 // CHECK:       [[MATCH_SELECT_NO_MATCH:.*:]]
-// CHECK-NEXT:    call void @_ZSt9terminatev() #[[ATTR3:[0-9]+]]
+// CHECK-NEXT:    call void @_ZSt9terminatev() #[[ATTR4:[0-9]+]]
 // CHECK-NEXT:    unreachable
 // CHECK:       [[MATCH_SELECT_END]]:
 // CHECK-NEXT:    [[TMP3:%.*]] = load i8, ptr [[MATCH_SELECT_RESULT]], align 1
@@ -34,7 +34,7 @@
 // CHECK-NEXT:    ret i1 [[LOADEDV1]]
 //
 // OPT-LABEL: define dso_local noundef zeroext i1 @_Z18scalar_bool_resultb(
-// OPT-SAME: i1 noundef returned zeroext [[VALUE:%.*]]) local_unnamed_addr #[[ATTR0:[0-9]+]] {
+// OPT-SAME: i1 noundef returned [[VALUE:%.*]]) local_unnamed_addr #[[ATTR0:[0-9]+]] {
 // OPT-NEXT:  [[ENTRY:.*:]]
 // OPT-NEXT:    ret i1 [[VALUE]]
 //
@@ -46,7 +46,7 @@ bool scalar_bool_result(bool value) {
 }
 
 // CHECK-LABEL: define dso_local noundef i32 @_Z12char_patternc(
-// CHECK-SAME: i8 noundef signext [[C:%.*]]) #[[ATTR0]] {
+// CHECK-SAME: i8 noundef [[C:%.*]]) #[[ATTR0]] {
 // CHECK-NEXT:  [[ENTRY:.*:]]
 // CHECK-NEXT:    [[C_ADDR:%.*]] = alloca i8, align 1
 // CHECK-NEXT:    [[TMP0:%.*]] = alloca ptr, align 8
@@ -68,30 +68,26 @@ bool scalar_bool_result(bool value) {
 // CHECK-NEXT:    store i32 2, ptr [[MATCH_SELECT_RESULT]], align 4
 // CHECK-NEXT:    br label %[[MATCH_SELECT_END]]
 // CHECK:       [[MATCH_DECISION_FAILURE]]:
-// CHECK-NEXT:    br i1 true, label %[[MATCH_SELECT_INIT:.*]], label %[[MATCH_DECISION_NEXT_PATTERN:.*]]
+// CHECK-NEXT:    br label %[[MATCH_SELECT_INIT:.*]]
 // CHECK:       [[MATCH_SELECT_INIT]]:
 // CHECK-NEXT:    [[TMP3:%.*]] = load ptr, ptr [[TMP0]], align 8, !nonnull [[META1]]
 // CHECK-NEXT:    store ptr [[TMP3]], ptr [[X]], align 8
-// CHECK-NEXT:    br i1 true, label %[[MATCH_SELECT_ACTION:.*]], label %[[MATCH_SELECT_GUARD_FAILED:.*]]
+// CHECK-NEXT:    br label %[[MATCH_SELECT_ACTION:.*]]
 // CHECK:       [[MATCH_SELECT_ACTION]]:
 // CHECK-NEXT:    [[TMP4:%.*]] = load ptr, ptr [[X]], align 8, !nonnull [[META1]]
 // CHECK-NEXT:    [[TMP5:%.*]] = load i8, ptr [[TMP4]], align 1
 // CHECK-NEXT:    [[CONV:%.*]] = sext i8 [[TMP5]] to i32
 // CHECK-NEXT:    store i32 [[CONV]], ptr [[MATCH_SELECT_RESULT]], align 4
 // CHECK-NEXT:    br label %[[MATCH_SELECT_END]]
-// CHECK:       [[MATCH_SELECT_GUARD_FAILED]]:
-// CHECK-NEXT:    br label %[[MATCH_DECISION_NEXT_PATTERN]]
-// CHECK:       [[MATCH_DECISION_NEXT_PATTERN]]:
-// CHECK-NEXT:    br label %[[MATCH_SELECT_NO_MATCH:.*]]
-// CHECK:       [[MATCH_SELECT_NO_MATCH]]:
-// CHECK-NEXT:    call void @_ZSt9terminatev() #[[ATTR3]]
+// CHECK:       [[MATCH_SELECT_NO_MATCH:.*:]]
+// CHECK-NEXT:    call void @_ZSt9terminatev() #[[ATTR4]]
 // CHECK-NEXT:    unreachable
 // CHECK:       [[MATCH_SELECT_END]]:
 // CHECK-NEXT:    [[TMP6:%.*]] = load i32, ptr [[MATCH_SELECT_RESULT]], align 4
 // CHECK-NEXT:    ret i32 [[TMP6]]
 //
 // OPT-LABEL: define dso_local noundef range(i32 -128, 128) i32 @_Z12char_patternc(
-// OPT-SAME: i8 noundef signext [[C:%.*]]) local_unnamed_addr #[[ATTR0]] {
+// OPT-SAME: i8 noundef [[C:%.*]]) local_unnamed_addr #[[ATTR0]] {
 // OPT-NEXT:  [[ENTRY:.*]]:
 // OPT-NEXT:    switch i8 [[C]], label %[[MATCH_SELECT_INIT:.*]] [
 // OPT-NEXT:      i8 97, label %[[MATCH_SELECT_END:.*]]
@@ -128,12 +124,8 @@ auto char_pattern(char c) {
 // CHECK-SAME: ) #[[ATTR0]] {
 // CHECK-NEXT:  [[ENTRY:.*:]]
 // CHECK-NEXT:    [[REF_TMP:%.*]] = alloca [[CLASS_ANON:%.*]], align 1
-// CHECK-NEXT:    br i1 true, label %[[MATCH_SELECT_ACTION:.*]], label %[[MATCH_DECISION_NEXT_PATTERN:.*]]
-// CHECK:       [[MATCH_SELECT_ACTION]]:
 // CHECK-NEXT:    call void @"_ZZ25test_void_returning_matchvENK3$_0clEv"(ptr noundef nonnull align 1 dereferenceable(1) [[REF_TMP]])
 // CHECK-NEXT:    br label %[[MATCH_SELECT_END:.*]]
-// CHECK:       [[MATCH_DECISION_NEXT_PATTERN]]:
-// CHECK-NEXT:    br label %[[MATCH_SELECT_END]]
 // CHECK:       [[MATCH_SELECT_END]]:
 // CHECK-NEXT:    ret void
 //
@@ -163,7 +155,7 @@ struct GuardInit {
 // CHECK-NEXT:    [[CLEANUP_DEST_SLOT:%.*]] = alloca i32, align 4
 // CHECK-NEXT:    store i32 [[VALUE]], ptr [[VALUE_ADDR]], align 4
 // CHECK-NEXT:    store ptr [[VALUE_ADDR]], ptr [[TMP0]], align 8
-// CHECK-NEXT:    br i1 true, label %[[MATCH_SELECT_INIT:.*]], label %[[MATCH_DECISION_NEXT_PATTERN:.*]]
+// CHECK-NEXT:    br label %[[MATCH_SELECT_INIT:.*]]
 // CHECK:       [[MATCH_SELECT_INIT]]:
 // CHECK-NEXT:    [[TMP1:%.*]] = load ptr, ptr [[TMP0]], align 8, !nonnull [[META1]], !align [[META2:![0-9]+]]
 // CHECK-NEXT:    [[TMP2:%.*]] = load i32, ptr [[TMP1]], align 4
@@ -180,21 +172,17 @@ struct GuardInit {
 // CHECK-NEXT:    store i32 3, ptr [[CLEANUP_DEST_SLOT]], align 4
 // CHECK-NEXT:    br label %[[CLEANUP]]
 // CHECK:       [[CLEANUP]]:
-// CHECK-NEXT:    call void @_ZN9GuardInitD1Ev(ptr noundef nonnull align 1 dereferenceable(1) [[INIT]]) #[[ATTR4:[0-9]+]]
+// CHECK-NEXT:    call void @_ZN9GuardInitD1Ev(ptr noundef nonnull align 1 dereferenceable(1) [[INIT]]) #[[ATTR5:[0-9]+]]
 // CHECK-NEXT:    [[CLEANUP_DEST:%.*]] = load i32, ptr [[CLEANUP_DEST_SLOT]], align 4
 // CHECK-NEXT:    switch i32 [[CLEANUP_DEST]], label %[[UNREACHABLE:.*]] [
 // CHECK-NEXT:      i32 2, label %[[MATCH_SELECT_END:.*]]
-// CHECK-NEXT:      i32 3, label %[[MATCH_DECISION_NEXT_PATTERN]]
+// CHECK-NEXT:      i32 3, label %[[MATCH_DECISION_NEXT_PATTERN:.*]]
 // CHECK-NEXT:    ]
 // CHECK:       [[MATCH_DECISION_NEXT_PATTERN]]:
-// CHECK-NEXT:    br i1 true, label %[[MATCH_SELECT_ACTION1:.*]], label %[[MATCH_DECISION_NEXT_PATTERN2:.*]]
-// CHECK:       [[MATCH_SELECT_ACTION1]]:
 // CHECK-NEXT:    store i32 0, ptr [[MATCH_SELECT_RESULT]], align 4
 // CHECK-NEXT:    br label %[[MATCH_SELECT_END]]
-// CHECK:       [[MATCH_DECISION_NEXT_PATTERN2]]:
-// CHECK-NEXT:    br label %[[MATCH_SELECT_NO_MATCH:.*]]
-// CHECK:       [[MATCH_SELECT_NO_MATCH]]:
-// CHECK-NEXT:    call void @_ZSt9terminatev() #[[ATTR3]]
+// CHECK:       [[MATCH_SELECT_NO_MATCH:.*:]]
+// CHECK-NEXT:    call void @_ZSt9terminatev() #[[ATTR4]]
 // CHECK-NEXT:    unreachable
 // CHECK:       [[MATCH_SELECT_END]]:
 // CHECK-NEXT:    [[TMP4:%.*]] = load i32, ptr [[MATCH_SELECT_RESULT]], align 4
@@ -206,11 +194,11 @@ struct GuardInit {
 // OPT-SAME: i32 noundef [[VALUE:%.*]]) local_unnamed_addr #[[ATTR2:[0-9]+]] {
 // OPT-NEXT:  [[ENTRY:.*:]]
 // OPT-NEXT:    [[INIT:%.*]] = alloca [[STRUCT_GUARDINIT:%.*]], align 1
-// OPT-NEXT:    call void @llvm.lifetime.start.p0(ptr nonnull [[INIT]]) #[[ATTR6:[0-9]+]]
-// OPT-NEXT:    call void @_ZN9GuardInitC1Ev(ptr noundef nonnull align 1 dereferenceable(1) [[INIT]]) #[[ATTR6]]
-// OPT-NEXT:    [[CALL:%.*]] = call noundef zeroext i1 @_ZNK9GuardInit6acceptEv(ptr noundef nonnull align 1 dereferenceable(1) [[INIT]]) #[[ATTR6]]
-// OPT-NEXT:    call void @_ZN9GuardInitD1Ev(ptr noundef nonnull align 1 dereferenceable(1) [[INIT]]) #[[ATTR6]]
-// OPT-NEXT:    call void @llvm.lifetime.end.p0(ptr nonnull [[INIT]]) #[[ATTR6]]
+// OPT-NEXT:    call void @llvm.lifetime.start.p0(ptr nonnull [[INIT]])
+// OPT-NEXT:    call void @_ZN9GuardInitC1Ev(ptr noundef nonnull align 1 dereferenceable(1) [[INIT]]) #[[ATTR7:[0-9]+]]
+// OPT-NEXT:    [[CALL:%.*]] = call noundef zeroext i1 @_ZNK9GuardInit6acceptEv(ptr noundef nonnull align 1 dereferenceable(1) [[INIT]]) #[[ATTR7]]
+// OPT-NEXT:    call void @_ZN9GuardInitD1Ev(ptr noundef nonnull align 1 dereferenceable(1) [[INIT]]) #[[ATTR7]]
+// OPT-NEXT:    call void @llvm.lifetime.end.p0(ptr nonnull [[INIT]])
 // OPT-NEXT:    [[SPEC_SELECT:%.*]] = select i1 [[CALL]], i32 [[VALUE]], i32 0
 // OPT-NEXT:    ret i32 [[SPEC_SELECT]]
 //
@@ -222,7 +210,7 @@ int guard_init_statement(int value) {
 }
 
 // CHECK-LABEL: define dso_local void @_Z30test_match_if_without_bindingsbRi(
-// CHECK-SAME: i1 noundef zeroext [[VALUE:%.*]], ptr noundef nonnull align 4 dereferenceable(4) [[RESULT:%.*]]) #[[ATTR0]] {
+// CHECK-SAME: i1 noundef [[VALUE:%.*]], ptr noundef nonnull align 4 dereferenceable(4) [[RESULT:%.*]]) #[[ATTR0]] {
 // CHECK-NEXT:  [[ENTRY:.*:]]
 // CHECK-NEXT:    [[VALUE_ADDR:%.*]] = alloca i8, align 1
 // CHECK-NEXT:    [[RESULT_ADDR:%.*]] = alloca ptr, align 8
@@ -236,7 +224,16 @@ int guard_init_statement(int value) {
 // CHECK-NEXT:    [[LOADEDV:%.*]] = icmp ne i8 [[TMP2]], 0
 // CHECK-NEXT:    [[CONV:%.*]] = zext i1 [[LOADEDV]] to i32
 // CHECK-NEXT:    [[CMP:%.*]] = icmp eq i32 [[CONV]], 1
-// CHECK-NEXT:    br i1 [[CMP]], label %[[IF_THEN:.*]], label %[[IF_ELSE:.*]]
+// CHECK-NEXT:    br i1 [[CMP]], label %[[MATCH_DECISION_SUCCESS:.*]], label %[[MATCH_DECISION_FAILURE:.*]]
+// CHECK:       [[MATCH_DECISION_SUCCESS]]:
+// CHECK-NEXT:    br label %[[MATCH_TEST_END:.*]]
+// CHECK:       [[MATCH_DECISION_FAILURE]]:
+// CHECK-NEXT:    br label %[[MATCH_TEST_NO_MATCH:.*]]
+// CHECK:       [[MATCH_TEST_NO_MATCH]]:
+// CHECK-NEXT:    br label %[[MATCH_TEST_END]]
+// CHECK:       [[MATCH_TEST_END]]:
+// CHECK-NEXT:    [[MATCH_TEST_RESULT:%.*]] = phi i1 [ true, %[[MATCH_DECISION_SUCCESS]] ], [ false, %[[MATCH_TEST_NO_MATCH]] ]
+// CHECK-NEXT:    br i1 [[MATCH_TEST_RESULT]], label %[[IF_THEN:.*]], label %[[IF_ELSE:.*]]
 // CHECK:       [[IF_THEN]]:
 // CHECK-NEXT:    [[TMP3:%.*]] = load ptr, ptr [[RESULT_ADDR]], align 8, !nonnull [[META1]], !align [[META2]]
 // CHECK-NEXT:    store i32 1, ptr [[TMP3]], align 4
@@ -249,7 +246,7 @@ int guard_init_statement(int value) {
 // CHECK-NEXT:    ret void
 //
 // OPT-LABEL: define dso_local void @_Z30test_match_if_without_bindingsbRi(
-// OPT-SAME: i1 noundef zeroext [[VALUE:%.*]], ptr nofree noundef nonnull writeonly align 4 captures(none) dereferenceable(4) initializes((0, 4)) [[RESULT:%.*]]) local_unnamed_addr #[[ATTR5:[0-9]+]] {
+// OPT-SAME: i1 noundef [[VALUE:%.*]], ptr nofree noundef nonnull writeonly align 4 captures(none) dereferenceable(4) initializes((0, 4)) [[RESULT:%.*]]) local_unnamed_addr #[[ATTR5:[0-9]+]] {
 // OPT-NEXT:  [[ENTRY:.*:]]
 // OPT-NEXT:    [[DOT:%.*]] = select i1 [[VALUE]], i32 1, i32 2
 // OPT-NEXT:    store i32 [[DOT]], ptr [[RESULT]], align 4, !tbaa [[INT_TBAA6:![0-9]+]]
@@ -263,7 +260,7 @@ void test_match_if_without_bindings(bool value, int &result) {
 }
 
 // CHECK-LABEL: define dso_local noundef nonnull align 4 dereferenceable(4) ptr @_Z23select_lvalue_referencebRiS_(
-// CHECK-SAME: i1 noundef zeroext [[FIRST:%.*]], ptr noundef nonnull align 4 dereferenceable(4) [[X:%.*]], ptr noundef nonnull align 4 dereferenceable(4) [[Y:%.*]]) #[[ATTR0]] {
+// CHECK-SAME: i1 noundef [[FIRST:%.*]], ptr noundef nonnull align 4 dereferenceable(4) [[X:%.*]], ptr noundef nonnull align 4 dereferenceable(4) [[Y:%.*]]) #[[ATTR0]] {
 // CHECK-NEXT:  [[ENTRY:.*:]]
 // CHECK-NEXT:    [[FIRST_ADDR:%.*]] = alloca i8, align 1
 // CHECK-NEXT:    [[X_ADDR:%.*]] = alloca ptr, align 8
@@ -294,14 +291,14 @@ void test_match_if_without_bindings(bool value, int &result) {
 // CHECK:       [[MATCH_DECISION_FAILURE]]:
 // CHECK-NEXT:    br label %[[MATCH_SELECT_NO_MATCH:.*]]
 // CHECK:       [[MATCH_SELECT_NO_MATCH]]:
-// CHECK-NEXT:    call void @_ZSt9terminatev() #[[ATTR3]]
+// CHECK-NEXT:    call void @_ZSt9terminatev() #[[ATTR4]]
 // CHECK-NEXT:    unreachable
 // CHECK:       [[MATCH_SELECT_END]]:
 // CHECK-NEXT:    [[TMP5:%.*]] = load ptr, ptr [[MATCH_SELECT_REFRESULT]], align 8
 // CHECK-NEXT:    ret ptr [[TMP5]]
 //
 // OPT-LABEL: define dso_local noundef nonnull align 4 dereferenceable(4) ptr @_Z23select_lvalue_referencebRiS_(
-// OPT-SAME: i1 noundef zeroext [[FIRST:%.*]], ptr nofree noundef nonnull readnone align 4 captures(ret: address, provenance) dereferenceable(4) [[X:%.*]], ptr nofree noundef nonnull readnone align 4 captures(ret: address, provenance) dereferenceable(4) [[Y:%.*]]) local_unnamed_addr #[[ATTR0]] {
+// OPT-SAME: i1 noundef [[FIRST:%.*]], ptr nofree noundef nonnull readnone align 4 captures(ret: address, provenance) dereferenceable(4) [[X:%.*]], ptr nofree noundef nonnull readnone align 4 captures(ret: address, provenance) dereferenceable(4) [[Y:%.*]]) local_unnamed_addr #[[ATTR0]] {
 // OPT-NEXT:  [[ENTRY:.*:]]
 // OPT-NEXT:    [[X_Y:%.*]] = select i1 [[FIRST]], ptr [[X]], ptr [[Y]]
 // OPT-NEXT:    ret ptr [[X_Y]]
@@ -315,7 +312,7 @@ int &select_lvalue_reference(bool first, int &x, int &y) {
 
 
 // CHECK-LABEL: define dso_local noundef nonnull align 4 dereferenceable(4) ptr @_Z23select_rvalue_referencebOiS_(
-// CHECK-SAME: i1 noundef zeroext [[FIRST:%.*]], ptr noundef nonnull align 4 dereferenceable(4) [[X:%.*]], ptr noundef nonnull align 4 dereferenceable(4) [[Y:%.*]]) #[[ATTR0]] {
+// CHECK-SAME: i1 noundef [[FIRST:%.*]], ptr noundef nonnull align 4 dereferenceable(4) [[X:%.*]], ptr noundef nonnull align 4 dereferenceable(4) [[Y:%.*]]) #[[ATTR0]] {
 // CHECK-NEXT:  [[ENTRY:.*:]]
 // CHECK-NEXT:    [[FIRST_ADDR:%.*]] = alloca i8, align 1
 // CHECK-NEXT:    [[X_ADDR:%.*]] = alloca ptr, align 8
@@ -346,14 +343,14 @@ int &select_lvalue_reference(bool first, int &x, int &y) {
 // CHECK:       [[MATCH_DECISION_FAILURE]]:
 // CHECK-NEXT:    br label %[[MATCH_SELECT_NO_MATCH:.*]]
 // CHECK:       [[MATCH_SELECT_NO_MATCH]]:
-// CHECK-NEXT:    call void @_ZSt9terminatev() #[[ATTR3]]
+// CHECK-NEXT:    call void @_ZSt9terminatev() #[[ATTR4]]
 // CHECK-NEXT:    unreachable
 // CHECK:       [[MATCH_SELECT_END]]:
 // CHECK-NEXT:    [[TMP5:%.*]] = load ptr, ptr [[MATCH_SELECT_REFRESULT]], align 8
 // CHECK-NEXT:    ret ptr [[TMP5]]
 //
 // OPT-LABEL: define dso_local noundef nonnull align 4 dereferenceable(4) ptr @_Z23select_rvalue_referencebOiS_(
-// OPT-SAME: i1 noundef zeroext [[FIRST:%.*]], ptr nofree noundef nonnull readnone align 4 captures(ret: address, provenance) dereferenceable(4) [[X:%.*]], ptr nofree noundef nonnull readnone align 4 captures(ret: address, provenance) dereferenceable(4) [[Y:%.*]]) local_unnamed_addr #[[ATTR0]] {
+// OPT-SAME: i1 noundef [[FIRST:%.*]], ptr nofree noundef nonnull readnone align 4 captures(ret: address, provenance) dereferenceable(4) [[X:%.*]], ptr nofree noundef nonnull readnone align 4 captures(ret: address, provenance) dereferenceable(4) [[Y:%.*]]) local_unnamed_addr #[[ATTR0]] {
 // OPT-NEXT:  [[ENTRY:.*:]]
 // OPT-NEXT:    [[X_Y:%.*]] = select i1 [[FIRST]], ptr [[X]], ptr [[Y]]
 // OPT-NEXT:    ret ptr [[X_Y]]
@@ -378,7 +375,7 @@ template int &select_reference_template(bool, int &, int &);
 
 
 // CHECK-LABEL: define dso_local noundef { double, double } @_Z14select_complexbCdS_(
-// CHECK-SAME: i1 noundef zeroext [[FIRST:%.*]], double noundef [[X_COERCE0:%.*]], double noundef [[X_COERCE1:%.*]], double noundef [[Y_COERCE0:%.*]], double noundef [[Y_COERCE1:%.*]]) #[[ATTR0]] {
+// CHECK-SAME: i1 noundef [[FIRST:%.*]], double noundef [[X_COERCE0:%.*]], double noundef [[X_COERCE1:%.*]], double noundef [[Y_COERCE0:%.*]], double noundef [[Y_COERCE1:%.*]]) #[[ATTR0]] {
 // CHECK-NEXT:  [[ENTRY:.*:]]
 // CHECK-NEXT:    [[RETVAL:%.*]] = alloca { double, double }, align 8
 // CHECK-NEXT:    [[X:%.*]] = alloca { double, double }, align 8
@@ -428,7 +425,7 @@ template int &select_reference_template(bool, int &, int &);
 // CHECK:       [[MATCH_DECISION_FAILURE]]:
 // CHECK-NEXT:    br label %[[MATCH_SELECT_NO_MATCH:.*]]
 // CHECK:       [[MATCH_SELECT_NO_MATCH]]:
-// CHECK-NEXT:    call void @_ZSt9terminatev() #[[ATTR3]]
+// CHECK-NEXT:    call void @_ZSt9terminatev() #[[ATTR4]]
 // CHECK-NEXT:    unreachable
 // CHECK:       [[MATCH_SELECT_END]]:
 // CHECK-NEXT:    [[MATCH_SELECT_RESULT_REALP4:%.*]] = getelementptr inbounds nuw { double, double }, ptr [[MATCH_SELECT_RESULT]], i32 0, i32 0
@@ -443,7 +440,7 @@ template int &select_reference_template(bool, int &, int &);
 // CHECK-NEXT:    ret { double, double } [[TMP7]]
 //
 // OPT-LABEL: define dso_local noundef { double, double } @_Z14select_complexbCdS_(
-// OPT-SAME: i1 noundef zeroext [[FIRST:%.*]], double noundef [[X_COERCE0:%.*]], double noundef [[X_COERCE1:%.*]], double noundef [[Y_COERCE0:%.*]], double noundef [[Y_COERCE1:%.*]]) local_unnamed_addr #[[ATTR0]] {
+// OPT-SAME: i1 noundef [[FIRST:%.*]], double noundef [[X_COERCE0:%.*]], double noundef [[X_COERCE1:%.*]], double noundef [[Y_COERCE0:%.*]], double noundef [[Y_COERCE1:%.*]]) local_unnamed_addr #[[ATTR0]] {
 // OPT-NEXT:  [[ENTRY:.*:]]
 // OPT-NEXT:    [[X_COERCE1_Y_COERCE1:%.*]] = select i1 [[FIRST]], double [[X_COERCE1]], double [[Y_COERCE1]]
 // OPT-NEXT:    [[X_COERCE0_Y_COERCE0:%.*]] = select i1 [[FIRST]], double [[X_COERCE0]], double [[Y_COERCE0]]
