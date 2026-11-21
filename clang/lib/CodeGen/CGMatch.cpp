@@ -293,6 +293,27 @@ static ArrayRef<MatchRow> dropSourceCaseRows(ArrayRef<MatchRow> Rows) {
   return Rows.drop_front(FirstDifferent - Rows.begin());
 }
 
+static bool canSpecializeAcrossGuard(const MatchDecisionTest &Test) {
+  // Closed discriminators are saved by value and cannot be named by a guard.
+  return Test.Kind == MatchDecisionTest::ClosedAlternative &&
+         Test.Projection->getIntermediateVar()
+             ->getType()
+             ->isIntegralOrEnumerationType();
+}
+
+static bool needsGuardBoundary(ArrayRef<MatchRow> AfterGuard,
+                               const MatchOperation *Selected,
+                               const ASTContext &Context) {
+  return llvm::any_of(AfterGuard, [&](const MatchRow &Row) {
+    return llvm::any_of(Row.Columns, [&](const MatchOperation &Column) {
+      return Column.Kind == MatchOperation::Bindings || !Selected ||
+             !hasSameTestSubject(Column.MatchTest, Selected->MatchTest,
+                                 Context) ||
+             !hasSameConstructor(Column.MatchTest, Selected->MatchTest);
+    });
+  });
+}
+
 static std::unique_ptr<MatchDecisionTree::Node>
 buildDecisionTree(ArrayRef<MatchRow> Rows, const ASTContext &Context) {
   using Node = MatchDecisionTree::Node;
@@ -308,6 +329,9 @@ buildDecisionTree(ArrayRef<MatchRow> Rows, const ASTContext &Context) {
   }
 
   const MatchRow &First = Rows.front();
+  bool HasTests = llvm::any_of(First.Columns, [](const MatchOperation &Column) {
+    return Column.Kind == MatchOperation::Test;
+  });
   const MatchOperation *Selected = nullptr;
   unsigned SelectedFrequency = 0;
   // Peterse's heuristic chooses among ready columns of the first row. A
@@ -328,16 +352,40 @@ buildDecisionTree(ArrayRef<MatchRow> Rows, const ASTContext &Context) {
     }
   }
 
+  ArrayRef<MatchRow> AfterGuard;
+  if (!Selected || !canSpecializeAcrossGuard(Selected->MatchTest)) {
+    auto Guard = llvm::find_if(Rows, [](const MatchRow &Row) {
+      return Row.Candidate.getGuard().hasGuard();
+    });
+    if (Guard != Rows.end())
+      AfterGuard = dropSourceCaseRows(Rows.drop_front(Guard - Rows.begin()));
+  }
+
+  if (HasTests && First.Candidate.getGuard().hasGuard() &&
+      needsGuardBoundary(AfterGuard, Selected, Context)) {
+    // Pattern failure and guard failure share one continuation for this case.
+    auto Result = std::make_unique<Node>(Node::NK_GuardedCase);
+    Result->Success =
+        buildDecisionTree(Rows.drop_back(AfterGuard.size()), Context);
+    Result->Failure = buildDecisionTree(AfterGuard, Context);
+    return Result;
+  }
+
   if (!Selected && (First.Columns.empty() ||
                     First.Columns.front().Kind == MatchOperation::Bindings)) {
     auto Result = std::make_unique<Node>(Node::NK_Candidate);
     Result->MatchCandidate = {First.Candidate, First.Columns, First.Bindings,
                               First.ShareAction};
-    Result->Failure = buildDecisionTree(Rows.drop_front(), Context);
-    if (First.Candidate.getGuard().hasGuard() && Rows.size() > 1 &&
+    // A completed pattern can only be rejected by its guard.
+    ArrayRef<MatchRow> Continuation;
+    if (HasTests)
+      Continuation = Rows.drop_front();
+    else if (First.Candidate.getGuard().hasGuard())
+      Continuation = AfterGuard;
+    Result->Failure = buildDecisionTree(Continuation, Context);
+    if (HasTests && First.Candidate.getGuard().hasGuard() && Rows.size() > 1 &&
         Rows[1].Candidate.getSourceIndex() == First.Candidate.getSourceIndex())
-      Result->GuardFailure =
-          buildDecisionTree(dropSourceCaseRows(Rows), Context);
+      Result->GuardFailure = buildDecisionTree(AfterGuard, Context);
     return Result;
   }
 
@@ -356,15 +404,20 @@ buildDecisionTree(ArrayRef<MatchRow> Rows, const ASTContext &Context) {
 
   SmallVector<MatchRow, 8> SuccessRows;
   SmallVector<MatchRow, 8> FailureRows;
-  for (const MatchRow &Row : Rows) {
+  unsigned SpecializationEnd = Rows.size() - AfterGuard.size();
+  for (auto [I, Row] : llvm::enumerate(Rows)) {
     const MatchOperation *Column =
         findTestColumn(Row, Selected->MatchTest, Context);
-    if (!Column) {
+    bool SameConstructor =
+        Column && hasSameConstructor(Column->MatchTest, Selected->MatchTest);
+    // A guard can change a later test's subject. An identical test can reuse
+    // its earlier result, but a different constructor needs a new test.
+    if (!Column || (I >= SpecializationEnd && !SameConstructor)) {
       MatchRow Copied = Row;
       Copied.ShareAction = true;
       SuccessRows.push_back(Copied);
       FailureRows.push_back(std::move(Copied));
-    } else if (hasSameConstructor(Column->MatchTest, Selected->MatchTest)) {
+    } else if (SameConstructor) {
       SuccessRows.push_back(consumeTest(Row, Column));
     } else {
       FailureRows.push_back(Row);

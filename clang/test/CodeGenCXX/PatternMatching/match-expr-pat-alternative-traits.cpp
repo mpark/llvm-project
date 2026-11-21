@@ -298,7 +298,7 @@ bool accept_choice();
 // Record-valued discriminators may occur in disjoint branches of the decision
 // tree. Their condition storage must dominate every use.
 // CHECK-LABEL: define{{.*}} i32 @_Z28match_nonconsecutive_choicesR6ChoiceS0_(
-// CHECK-COUNT-5: icmp eq i64
+// CHECK-COUNT-3: icmp eq i64
 int match_nonconsecutive_choices(Choice& first, Choice& second) {
   return match (first, second) {
     case [{ int& }, _] if (accept_choice()) => 1;

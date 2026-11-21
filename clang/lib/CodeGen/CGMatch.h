@@ -149,6 +149,7 @@ public:
     enum NodeKind {
       NK_Failure,
       NK_Candidate,
+      NK_GuardedCase,
       NK_Test,
       NK_Switch,
       NK_BatchedCast

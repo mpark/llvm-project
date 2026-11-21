@@ -2495,8 +2495,11 @@ llvm::Value *CodeGenFunction::EmitDynamicCast(Address ThisAddr,
   return Value;
 }
 
-void CodeGenFunction::EmitMatchDiscriminator(
-    const MatchProjection &Projection) {
+void CodeGenFunction::EmitMatchDecisionSubject(const MatchDecisionTest &Test) {
+  EmitMatchSubjectPath(Test.SubjectPath);
+  if (!Test.Projection || Test.Kind == MatchDecisionTest::Constant)
+    return;
+  const MatchProjection &Projection = *Test.Projection;
   assert(Projection.getHoldingVar() && "expected projection subject");
   if (!LocalDeclMap.count(Projection.getHoldingVar()))
     EmitVarDecl(*Projection.getHoldingVar());
@@ -2566,12 +2569,10 @@ void CodeGenFunction::StagedPatternDeclarations::emitCleanups(
 
 llvm::Value *
 CodeGenFunction::EmitMatchDecisionTest(const MatchDecisionTest &Test) {
-  EmitMatchSubjectPath(Test.SubjectPath);
+  EmitMatchDecisionSubject(Test);
   if (Test.Kind == MatchDecisionTest::Constant)
     return Builder.getInt1(Test.ConstantValue);
 
-  if (Test.Projection)
-    EmitMatchDiscriminator(*Test.Projection);
   RunCleanupsScope ConditionScope(*this);
   if (Test.Projection) {
     if (const VarDecl *Condition = Test.Projection->getConditionVar()) {
@@ -3055,6 +3056,22 @@ void CodeGenFunction::EmitMatchDecisionTree(
     case MatchDecisionTree::Node::NK_Failure:
       EmitBranch(NoMatch);
       return;
+    case MatchDecisionTree::Node::NK_GuardedCase: {
+      // Only the first test's projections dominate every exit from this case.
+      const MatchDecisionTree::Node &First = *Node.Success;
+      if (First.Kind == MatchDecisionTree::Node::NK_Test ||
+          First.Kind == MatchDecisionTree::Node::NK_Switch)
+        EmitMatchDecisionSubject(First.MatchTest);
+      llvm::BasicBlock *Next = createBasicBlock("match.decision.next_case");
+      {
+        llvm::SaveAndRestore SavedNoMatch(NoMatch, Next);
+        Self(Self, First);
+      }
+      EmitBlock(Next, /*IsFinished=*/true);
+      if (HaveInsertPoint())
+        Self(Self, *Node.Failure);
+      return;
+    }
     case MatchDecisionTree::Node::NK_Candidate: {
       llvm::BasicBlock *PatternFailure =
           createBasicBlock("match.decision.next_pattern");
@@ -3090,13 +3107,12 @@ void CodeGenFunction::EmitMatchDecisionTree(
     }
     case MatchDecisionTree::Node::NK_Switch: {
       const MatchDecisionTest &Test = Node.MatchTest;
-      EmitMatchSubjectPath(Test.SubjectPath);
+      EmitMatchDecisionSubject(Test);
       llvm::Value *Discriminator;
       if (Test.Kind == MatchDecisionTest::IntegralValue) {
         Discriminator = EmitScalarExpr(Test.IntegralTest->Comparison->getLHS());
         Discriminator->setName("match.value");
       } else {
-        EmitMatchDiscriminator(*Test.Projection);
         const VarDecl *Index = Test.Projection->getIntermediateVar();
         Discriminator = EmitLoadOfScalar(
             MakeAddrLValue(GetAddrOfLocalVar(Index), Index->getType()),

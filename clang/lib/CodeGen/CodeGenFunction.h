@@ -5500,7 +5500,7 @@ public:
                               const MatchPatternInstantiation *Instantiation);
   void EmitMatchBindings(ArrayRef<MatchBindingAction> Bindings,
                          const MatchPatternInstantiation *Instantiation);
-  void EmitMatchDiscriminator(const MatchProjection &Projection);
+  void EmitMatchDecisionSubject(const MatchDecisionTest &Test);
   void EmitMatchProjection(const MatchProjection &Projection);
   void EmitMatchProjectionValue(const MatchProjection &Projection);
   void EmitSharedDeclarationProjections(

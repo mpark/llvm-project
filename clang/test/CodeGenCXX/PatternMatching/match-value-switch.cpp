@@ -43,6 +43,42 @@ int overloaded_equality(int value) {
 // CHECK-NOT: switch
 // CHECK-COUNT-2: call{{.*}} i1 @_Zeqi12PatternValue
 
+// Successful comparisons do not need a failure continuation. This chain
+// should build a linear tree even though its comparisons are opaque.
+// CHECK-LABEL: define{{.*}} i32 @_Z21opaque_equality_chaini
+// CHECK-COUNT-24: call{{.*}} i1 @_Zeqi12PatternValue
+// CHECK-NOT: call{{.*}} i1 @_Zeqi12PatternValue
+// CHECK: ret i32
+int opaque_equality_chain(int value) {
+  return match (value) {
+    case PatternValue(0) => 0;
+    case PatternValue(1) => 1;
+    case PatternValue(2) => 2;
+    case PatternValue(3) => 3;
+    case PatternValue(4) => 4;
+    case PatternValue(5) => 5;
+    case PatternValue(6) => 6;
+    case PatternValue(7) => 7;
+    case PatternValue(8) => 8;
+    case PatternValue(9) => 9;
+    case PatternValue(10) => 10;
+    case PatternValue(11) => 11;
+    case PatternValue(12) => 12;
+    case PatternValue(13) => 13;
+    case PatternValue(14) => 14;
+    case PatternValue(15) => 15;
+    case PatternValue(16) => 16;
+    case PatternValue(17) => 17;
+    case PatternValue(18) => 18;
+    case PatternValue(19) => 19;
+    case PatternValue(20) => 20;
+    case PatternValue(21) => 21;
+    case PatternValue(22) => 22;
+    case PatternValue(23) => 23;
+    case _ => -1;
+  };
+}
+
 int volatile_subject(volatile int &value) {
   return match (value) {
     case 1 => 1;

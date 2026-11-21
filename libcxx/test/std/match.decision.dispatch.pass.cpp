@@ -11,6 +11,7 @@
 // ADDITIONAL_COMPILE_FLAGS: -fpattern-matching
 
 #include <cassert>
+#include <cstddef>
 #include <optional>
 #include <tuple>
 #include <variant>
@@ -201,6 +202,61 @@ void nested_payloads() {
   assert(!match(subject, case {{ 0 or 1 or 2 }}));
 }
 
+struct GetterError {};
+
+struct Item {
+  int id;
+  int value;
+  mutable unsigned get_calls = 0;
+
+  template <std::size_t I>
+  int get() const {
+    static_assert(I == 0);
+    ++get_calls;
+    if (value < 0)
+      throw GetterError{};
+    return value;
+  }
+};
+
+template <>
+struct std::tuple_size<Item> {
+  static constexpr std::size_t value = 1;
+};
+
+template <>
+struct std::tuple_element<0, Item> {
+  using type = int;
+};
+
+int read(const Item& item, bool use_id) {
+  return match (item) {
+    case _ if (use_id) => item.id;
+    case [0] => 0;
+    case _ => -1;
+  };
+}
+
+void guarded_getter() {
+  const Item throwing{7, -1};
+  assert(read(throwing, true) == 7);
+  assert(throwing.get_calls == 0);
+  try {
+    (void)read(throwing, false);
+    assert(false);
+  } catch (const GetterError&) {
+    assert(throwing.get_calls == 1);
+  }
+
+  const Item zero{7, 0};
+  assert(read(zero, false) == 0);
+  assert(zero.get_calls == 1);
+
+  const Item nonzero{7, 2};
+  assert(read(nonzero, false) == -1);
+  assert(nonzero.get_calls == 1);
+}
+
 int main(int, char**) {
   deferred_and_ordered_bindings();
   binding_cleanup_policies();
@@ -210,6 +266,7 @@ int main(int, char**) {
   exceptional_binding_cleanup();
   guarded_candidates();
   nested_payloads();
+  guarded_getter();
   assert(empty_states(TwoEmptyStates{0, 42}) == 0);
   assert(empty_states(TwoEmptyStates{1, 42}) == 1);
   assert(empty_states(TwoEmptyStates{2, 42}) == 42);
