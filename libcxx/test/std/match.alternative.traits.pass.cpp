@@ -168,7 +168,7 @@ constexpr bool test_finite_value_traits() {
   static_assert(!Partial::has_residual_states);
   static_assert(std::is_same_v<decltype(Partial::index(std::partial_ordering::less)), unsigned>);
   static_assert(Partial::index(std::partial_ordering::less) == 0);
-  static_assert(Partial::index(0) == 1);
+  static_assert(Partial::index(std::partial_ordering::equivalent) == 1);
   static_assert(Partial::index(std::partial_ordering::greater) == 2);
   static_assert(Partial::index(std::partial_ordering::unordered) == 3);
   static_assert(Partial::alternatives[0].info == ^^std::partial_ordering::less);
@@ -182,7 +182,7 @@ constexpr bool test_finite_value_traits() {
   static_assert(!Weak::has_residual_states);
   static_assert(std::is_same_v<decltype(Weak::index(std::weak_ordering::less)), unsigned>);
   static_assert(Weak::index(std::weak_ordering::less) == 0);
-  static_assert(Weak::index(0) == 1);
+  static_assert(Weak::index(std::weak_ordering::equivalent) == 1);
   static_assert(Weak::index(std::weak_ordering::greater) == 2);
 
   using Strong = std::alternative_traits<std::strong_ordering>;

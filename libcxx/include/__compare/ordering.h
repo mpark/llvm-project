@@ -250,8 +250,6 @@ struct alternative_traits<partial_ordering> {
   _LIBCPP_HIDE_FROM_ABI static constexpr unsigned index(partial_ordering __value) noexcept {
     return __value == partial_ordering::unordered ? 3 : int(__value.__value_) + 1;
   }
-
-  _LIBCPP_HIDE_FROM_ABI static constexpr unsigned index(_CmpUnspecifiedParam) noexcept { return 1; }
 };
 
 template <>
@@ -266,8 +264,6 @@ struct alternative_traits<weak_ordering> {
   _LIBCPP_HIDE_FROM_ABI static constexpr unsigned index(weak_ordering __value) noexcept {
     return __value.__value_ + 1;
   }
-
-  _LIBCPP_HIDE_FROM_ABI static constexpr unsigned index(_CmpUnspecifiedParam) noexcept { return 1; }
 };
 
 template <>
@@ -282,8 +278,6 @@ struct alternative_traits<strong_ordering> {
   _LIBCPP_HIDE_FROM_ABI static constexpr unsigned index(strong_ordering __value) noexcept {
     return __value.__value_ + 1;
   }
-
-  _LIBCPP_HIDE_FROM_ABI static constexpr unsigned index(_CmpUnspecifiedParam) noexcept { return 1; }
 };
 
 #  endif // _LIBCPP_STD_VER >= 29 && __has_feature(pattern_matching)
