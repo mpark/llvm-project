@@ -14904,11 +14904,14 @@ def err_expression_pattern_not_testable : Error<
 def err_expression_pattern_incompatible_builtin_operands : Error<
   "expression pattern of type %0 is not compatible with a subject of type %1 "
   "under built-in value-pattern comparison">;
+def err_range_pattern_not_integral : Error<
+  "range pattern %select{endpoint|subject}0 must have integral or enumeration "
+  "type, not %1">;
 def err_or_pattern_binding_mismatch : Error<
   "all alternatives in an or-pattern must introduce the same bindings">;
-def err_declaration_pattern_pack_not_in_decomposition : Error<
-  "declaration pattern pack must appear directly within a decomposition "
-  "pattern">;
+def err_pattern_pack_not_in_decomposition : Error<
+  "%select{declaration pattern pack|pack expansion}0 must appear directly "
+  "within a decomposition pattern">;
 def note_or_pattern_binding_interface : Note<
   "binding interface established by this alternative">;
 def err_or_pattern_no_viable_alternative : Error<

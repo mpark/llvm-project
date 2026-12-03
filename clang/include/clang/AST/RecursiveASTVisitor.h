@@ -3320,6 +3320,10 @@ bool RecursiveASTVisitor<Derived>::TraverseMatchPattern(MatchPattern *P) {
   case MatchPattern::ExpressionPatternClass:
     return getDerived().TraverseStmt(
         static_cast<ExpressionPattern *>(P)->getExpr());
+  case MatchPattern::RangePatternClass:
+    TRY_TO(TraverseStmt(static_cast<RangePattern *>(P)->getLower()));
+    return getDerived().TraverseStmt(
+        static_cast<RangePattern *>(P)->getUpper());
   case MatchPattern::ParenPatternClass:
     return getDerived().TraverseMatchPattern(
         static_cast<ParenPattern *>(P)->getSubPattern());

@@ -4627,6 +4627,9 @@ private:
   ParseExpressionPattern(bool AllowPackExpansion, bool StopAtEqual,
                          TypoCorrectionTypeBehavior CorrectionBehavior);
   ActionResult<MatchPattern *>
+  ParseRangePattern(ExprResult Lower,
+                    TypoCorrectionTypeBehavior CorrectionBehavior);
+  ActionResult<MatchPattern *>
   ParseParenPattern(bool StopAtEqual,
                     TypoCorrectionTypeBehavior CorrectionBehavior);
   ActionResult<MatchPattern *> ParseBracedAlternativePattern();

@@ -21639,11 +21639,11 @@ EvaluateMatchPattern(const MatchPattern *Pattern,
     Result = PatternInfo->TypePatternResolved;
     return true;
   }
-  case MatchPattern::ExpressionPatternClass: {
-    const auto *P = static_cast<const ExpressionPattern *>(Pattern);
-    const MatchPatternInfo *PatternInfo = Instantiation->find(P);
+  case MatchPattern::ExpressionPatternClass:
+  case MatchPattern::RangePatternClass: {
+    const MatchPatternInfo *PatternInfo = Instantiation->find(Pattern);
     assert(PatternInfo && PatternInfo->Condition &&
-           "expected expression pattern state");
+           "expected checked pattern condition");
     return (!PatternInfo->Projection ||
             EvaluateProjectionCondition(PatternInfo->Projection, Info,
                                         ProjectionCache)) &&

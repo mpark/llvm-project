@@ -4738,7 +4738,7 @@ ExprResult Parser::ParseMatchTestExpression() {
   }
 
   ActionResult<MatchPattern *> Pattern = ParsePattern();
-  if (Pattern.isUsable() &&
+  if (Pattern.isInvalid() ||
       Actions.CheckConstantExpressionPatterns(Pattern.get())) {
     SkipUntil(tok::r_paren, StopBeforeMatch);
     Parens.consumeClose();
@@ -4747,10 +4747,9 @@ ExprResult Parser::ParseMatchTestExpression() {
   Sema::MatchPatternCheckingContext CheckingContext(
       Sema::MatchPatternCheckingContext::Mode::Source);
   Sema::MatchPatternState PatternState;
-  if (Pattern.isInvalid() ||
-      Actions.CheckCompleteMatchPattern(Subject.get(), Pattern.get(),
+  if (Actions.CheckCompleteMatchPattern(Subject.get(), Pattern.get(),
                                         PatternState, &CheckingContext) !=
-          Sema::MatchPatternCheckResult::Checked)
+      Sema::MatchPatternCheckResult::Checked)
     return ExprError();
   Sema::MatchTemplateRegionRAII Region(Actions);
   Region.enter(MatchLoc, Pattern.get());
@@ -5262,7 +5261,28 @@ Parser::ParseParenPattern(bool StopAtEqual,
   }
   if (T.consumeClose())
     return true;
-  return Actions.ActOnParenPattern(T.getRange(), SubPattern.get());
+  if (Tok.isNot(tok::ellipsis))
+    return Actions.ActOnParenPattern(T.getRange(), SubPattern.get());
+
+  auto GetExpression = [&](MatchPattern *Pattern, auto &Recurse) -> ExprResult {
+    if (auto *Expression = dyn_cast<ExpressionPattern>(Pattern))
+      if (!Expression->isPackExpansion())
+        return Expression->getExpr();
+    if (auto *Paren = dyn_cast<ParenPattern>(Pattern)) {
+      ExprResult Inner = Recurse(Paren->getSubPattern(), Recurse);
+      if (Inner.isInvalid())
+        return ExprError();
+      return Actions.ActOnParenExpr(Paren->getBeginLoc(), Paren->getEndLoc(),
+                                    Inner.get());
+    }
+    Diag(Pattern->getBeginLoc(), diag::err_expected_expression);
+    return ExprError();
+  };
+  ExprResult Lower = GetExpression(SubPattern.get(), GetExpression);
+  if (Lower.isUsable())
+    Lower = Actions.ActOnParenExpr(T.getOpenLocation(), T.getCloseLocation(),
+                                   Lower.get());
+  return ParseRangePattern(Lower, CorrectionBehavior);
 }
 
 ActionResult<MatchPattern *>
@@ -5288,8 +5308,8 @@ Parser::ParseDeclarationPattern(bool AllowPackExpansion) {
     D.setTemplateParameterLists(*TemplateInfo.TemplateParams);
   ParseDeclarator(D);
   if (D.hasEllipsis() && !AllowPackExpansion) {
-    Diag(D.getEllipsisLoc(),
-         diag::err_declaration_pattern_pack_not_in_decomposition);
+    Diag(D.getEllipsisLoc(), diag::err_pattern_pack_not_in_decomposition)
+        << /*Declaration=*/0;
     D.complete(nullptr);
     return true;
   }
@@ -5342,13 +5362,45 @@ Parser::ParseExpressionPattern(bool AllowPackExpansion, bool StopAtEqual,
   ExprResult Expr = ParseRHSOfBinaryExpression(LHS, prec::InclusiveOr);
   if (Expr.isInvalid())
     return true;
-  bool IsPackExpansion = AllowPackExpansion && Tok.is(tok::ellipsis);
+  bool IsTrailingEllipsis =
+      Tok.is(tok::ellipsis) &&
+      NextToken().isOneOf(tok::comma, tok::r_square, tok::r_paren, tok::r_brace,
+                          tok::pipepipe, tok::ampamp, tok::equalgreater,
+                          tok::kw_if, tok::equal, tok::colon);
+  if (IsTrailingEllipsis && !AllowPackExpansion &&
+      Expr.get()->containsUnexpandedParameterPack()) {
+    Diag(Tok, diag::err_pattern_pack_not_in_decomposition)
+        << /*Expansion=*/1
+        << SourceRange(Expr.get()->getBeginLoc(), Tok.getLocation());
+    return true;
+  }
+  bool IsPackExpansion = AllowPackExpansion && IsTrailingEllipsis;
   if (IsPackExpansion) {
     Expr = Actions.ActOnPackExpansion(Expr.get(), ConsumeToken());
     if (Expr.isInvalid())
       return true;
   }
+  if (Actions.DiagnoseUnexpandedParameterPack(Expr.get()))
+    return true;
+  if (Tok.is(tok::ellipsis))
+    return ParseRangePattern(Expr, CorrectionBehavior);
   return Actions.ActOnExpressionPattern(Expr.get(), IsPackExpansion);
+}
+
+ActionResult<MatchPattern *>
+Parser::ParseRangePattern(ExprResult Lower,
+                          TypoCorrectionTypeBehavior CorrectionBehavior) {
+  assert(Tok.is(tok::ellipsis) && "not a range pattern");
+  SourceLocation EllipsisLoc = ConsumeToken();
+  ExprResult Upper =
+      ParseCastExpression(CastParseKind::AnyCastExpr,
+                          /*isAddressOfOperand=*/false, CorrectionBehavior);
+  Upper = ParseRHSOfBinaryExpression(Upper, prec::InclusiveOr);
+  if (Lower.isInvalid() || Upper.isInvalid())
+    return true;
+  if (Actions.DiagnoseUnexpandedParameterPack(Upper.get()))
+    return true;
+  return Actions.ActOnRangePattern(Lower.get(), EllipsisLoc, Upper.get());
 }
 
 ActionResult<MatchPattern *> Parser::ParseBracedAlternativePattern() {

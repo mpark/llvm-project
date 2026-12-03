@@ -193,8 +193,9 @@ struct CoveragePattern {
     SourceLocation Loc;
   };
 
-  enum Kind { Wild, Ctor, Opaque } K = Opaque;
+  enum Kind { Wild, Ctor, Range, Opaque } K = Opaque;
   CtorKey C = CtorKey::productCtor(0);
+  const MatchIntegralRangeTest *Interval = nullptr;
   SmallVector<std::shared_ptr<CoveragePattern>, 4> Fields;
   SmallVector<QualType, 4> FieldTypes;
   SourceLocation Loc;
@@ -222,6 +223,14 @@ struct CoveragePattern {
     return P;
   }
 
+  static CoveragePattern range(const MatchIntegralRangeTest *Interval,
+                               SourceLocation Loc = {}) {
+    CoveragePattern P;
+    P.K = Range;
+    P.Interval = Interval;
+    P.Loc = Loc;
+    return P;
+  }
 };
 
 using PatternRow = SmallVector<CoveragePattern, 4>;
@@ -245,6 +254,18 @@ struct IntegralValueDomain {
            llvm::APSInt::compareValues(Value, Max) <= 0;
   }
 };
+
+std::optional<llvm::APSInt> integralConstructorValue(const CtorKey &Ctor) {
+  switch (Ctor.K) {
+  case CtorKey::Bool:
+    return llvm::APSInt(llvm::APInt(1, Ctor.BoolValue), true);
+  case CtorKey::Integer:
+  case CtorKey::Enum:
+    return Ctor.IntegralValue;
+  default:
+    return std::nullopt;
+  }
+}
 
 llvm::APSInt convertToIntegerLikeType(ASTContext &Ctx, llvm::APSInt V,
                                       QualType T) {
@@ -409,6 +430,14 @@ CoveragePatterns makePatterns(Sema &S, MatchPattern *Pattern,
     return {CoveragePattern::opaque(Pattern->getBeginLoc())};
   }
 
+  case MatchPattern::RangePatternClass: {
+    const MatchPatternInfo *Info = Instantiation->find(Pattern);
+    if (!Info || !Info->IntegralRange)
+      return {CoveragePattern::opaque(Pattern->getBeginLoc())};
+    return {
+        CoveragePattern::range(Info->IntegralRange, Pattern->getBeginLoc())};
+  }
+
   case MatchPattern::ParenPatternClass:
     return makePatterns(S,
                         static_cast<ParenPattern *>(Pattern)->getSubPattern(),
@@ -427,6 +456,37 @@ CoveragePatterns makePatterns(Sema &S, MatchPattern *Pattern,
             CoveragePattern::opaque(LHS.Loc.isValid() ? LHS.Loc : RHS.Loc);
         llvm::append_range(Result.OrAlternatives, LHS.OrAlternatives);
         llvm::append_range(Result.OrAlternatives, RHS.OrAlternatives);
+        return {std::move(Result)};
+      }
+      if (LHS.K == CoveragePattern::Range || RHS.K == CoveragePattern::Range) {
+        const CoveragePattern &Range =
+            LHS.K == CoveragePattern::Range ? LHS : RHS;
+        const CoveragePattern &Other =
+            LHS.K == CoveragePattern::Range ? RHS : LHS;
+        CoveragePattern Result = Other;
+        if (Other.K == CoveragePattern::Range) {
+          llvm::APSInt Lower =
+              llvm::APSInt::compareValues(Range.Interval->Lower,
+                                          Other.Interval->Lower) > 0
+                  ? Range.Interval->Lower
+                  : Other.Interval->Lower;
+          llvm::APSInt Upper =
+              llvm::APSInt::compareValues(Range.Interval->Upper,
+                                          Other.Interval->Upper) < 0
+                  ? Range.Interval->Upper
+                  : Other.Interval->Upper;
+          if (llvm::APSInt::compareValues(Lower, Upper) > 0)
+            return {};
+          auto *Interval = new (S.Context)
+              MatchIntegralRangeTest{std::move(Lower), std::move(Upper)};
+          S.Context.addDestruction(Interval);
+          Result.Interval = Interval;
+        } else {
+          auto Value = integralConstructorValue(Other.C);
+          if (!Value || !Range.Interval->contains(*Value))
+            return {};
+        }
+        llvm::append_range(Result.OrAlternatives, Range.OrAlternatives);
         return {std::move(Result)};
       }
       if (!(LHS.C == RHS.C))
@@ -712,6 +772,7 @@ makeCandidateDomainPattern(MatchPattern *Pattern,
   case MatchPattern::DeclarationPatternClass:
   case MatchPattern::TypePatternClass:
   case MatchPattern::ExpressionPatternClass:
+  case MatchPattern::RangePatternClass:
     break;
   }
   return std::nullopt;
@@ -783,6 +844,10 @@ bool specializePattern(const CoveragePattern &P, const CtorKey &C,
       return false;
     appendCtorFields(P, C, OutPatterns, OutTypes);
     return true;
+  case CoveragePattern::Range: {
+    auto Value = integralConstructorValue(C);
+    return Value && P.Interval->contains(*Value);
+  }
   }
   llvm_unreachable("unhandled coverage pattern kind");
 }
@@ -824,6 +889,62 @@ firstMissingValueInRange(const IntegralValueDomain &Domain,
   return FindMissing(Domain.Min, Domain.Max);
 }
 
+std::optional<SmallVector<llvm::APSInt, 4>>
+rangePartitionValues(const IntegralValueDomain &Domain,
+                     ArrayRef<PatternRow> Matrix,
+                     const CoveragePattern &Candidate) {
+  if (Candidate.K != CoveragePattern::Range &&
+      llvm::none_of(Matrix, [](const PatternRow &Row) {
+        return !Row.empty() && Row.front().K == CoveragePattern::Range;
+      }))
+    return std::nullopt;
+
+  SmallVector<llvm::APSInt, 4> Boundaries = {Domain.Min};
+  auto AddBoundary = [&](llvm::APSInt Value) {
+    if (!Domain.contains(Value))
+      return;
+    Value = Value.extOrTrunc(Domain.Min.getBitWidth());
+    Value.setIsUnsigned(Domain.Min.isUnsigned());
+    Boundaries.push_back(std::move(Value));
+  };
+  auto AddAfter = [&](llvm::APSInt Value) {
+    if (Domain.contains(Value) && Value != Domain.Max) {
+      ++Value;
+      AddBoundary(std::move(Value));
+    }
+  };
+  auto AddPattern = [&](const CoveragePattern &Pattern) {
+    if (Pattern.K == CoveragePattern::Range) {
+      if (Pattern.Interval->isEmpty())
+        return;
+      AddBoundary(Pattern.Interval->Lower);
+      AddAfter(Pattern.Interval->Upper);
+    } else if (Pattern.K == CoveragePattern::Ctor) {
+      if (auto Value = integralConstructorValue(Pattern.C)) {
+        AddBoundary(*Value);
+        AddAfter(*Value);
+      }
+    }
+  };
+  AddPattern(Candidate);
+  for (const PatternRow &Row : Matrix)
+    if (!Row.empty())
+      AddPattern(Row.front());
+
+  // Matching is constant between successive boundaries. One representative
+  // from each interval suffices, regardless of how many integers it contains.
+  llvm::APSInt Zero(llvm::APInt::getZero(Domain.Min.getBitWidth()),
+                    Domain.Min.isUnsigned());
+  AddBoundary(Zero);
+  llvm::sort(Boundaries);
+  Boundaries.erase(std::unique(Boundaries.begin(), Boundaries.end()),
+                   Boundaries.end());
+  if (Domain.contains(Zero))
+    std::rotate(Boundaries.begin(), llvm::find(Boundaries, Zero),
+                Boundaries.end());
+  return Boundaries;
+}
+
 std::optional<SmallVector<CtorKey, 4>>
 constructorsForType(Sema &S, QualType Type, ArrayRef<PatternRow> Matrix,
                     const CoveragePattern &Candidate,
@@ -847,6 +968,11 @@ constructorsForType(Sema &S, QualType Type, ArrayRef<PatternRow> Matrix,
         integralValueDomain(S.Context, Type);
     if (!ValueDomain)
       return std::nullopt;
+    if (auto Values = rangePartitionValues(*ValueDomain, Matrix, Candidate)) {
+      for (llvm::APSInt &Value : *Values)
+        Ctors.push_back(CtorKey::integerCtor(std::move(Value)));
+      return Ctors;
+    }
 
     auto AddPatternValue = [&](const CoveragePattern &P) {
       if (P.K != CoveragePattern::Ctor || P.C.K != CtorKey::Integer)
@@ -908,6 +1034,11 @@ constructorsForType(Sema &S, QualType Type, ArrayRef<PatternRow> Matrix,
     }
 
     if (Domain == ConstructorDomain::RequiredAndResidual) {
+      if (auto Values = rangePartitionValues(*ValueDomain, Matrix, Candidate)) {
+        for (llvm::APSInt &Value : *Values)
+          AddEnumValue(std::move(Value));
+        return Ctors;
+      }
       auto AddPatternValue = [&](const CoveragePattern &P) {
         if (P.K != CoveragePattern::Ctor || P.C.K != CtorKey::Enum)
           return;

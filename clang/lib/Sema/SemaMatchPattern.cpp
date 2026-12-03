@@ -226,22 +226,26 @@ static bool checkPatternBindingReferences(
     Sema &S, MatchPattern *Pattern,
     const llvm::SmallPtrSetImpl<const ValueDecl *> &Bindings) {
   bool Invalid = false;
-  if (auto *Expression = dyn_cast<ExpressionPattern>(Pattern)) {
-    SmallVector<Stmt *, 16> Worklist{Expression->getExpr()};
-    while (!Worklist.empty()) {
-      Stmt *Node = Worklist.pop_back_val();
-      if (auto *Reference = dyn_cast<DeclRefExpr>(Node)) {
-        if (Bindings.contains(Reference->getDecl())) {
-          S.Diag(Reference->getExprLoc(),
-                 diag::err_pattern_binding_used_in_pattern)
-              << Reference->getDecl();
-          Invalid = true;
-        }
+  SmallVector<Stmt *, 16> Worklist;
+  if (auto *Expression = dyn_cast<ExpressionPattern>(Pattern))
+    Worklist.push_back(Expression->getExpr());
+  else if (auto *Range = dyn_cast<RangePattern>(Pattern)) {
+    Worklist.push_back(Range->getLower());
+    Worklist.push_back(Range->getUpper());
+  }
+  while (!Worklist.empty()) {
+    Stmt *Node = Worklist.pop_back_val();
+    if (auto *Reference = dyn_cast<DeclRefExpr>(Node)) {
+      if (Bindings.contains(Reference->getDecl())) {
+        S.Diag(Reference->getExprLoc(),
+               diag::err_pattern_binding_used_in_pattern)
+            << Reference->getDecl();
+        Invalid = true;
       }
-      for (Stmt *Child : Node->children())
-        if (Child)
-          Worklist.push_back(Child);
     }
+    for (Stmt *Child : Node->children())
+      if (Child)
+        Worklist.push_back(Child);
   }
 
   if (auto *Alternative = dyn_cast<AlternativePattern>(Pattern))
@@ -1138,6 +1142,18 @@ static bool hasStructuralValuePatternOperands(Expr *Subject, Expr *Pattern) {
          (PatternType->isArithmeticType() || PatternType->isEnumeralType());
 }
 
+static ExprResult buildConstantRangeEndpoint(Sema &S, Expr *Endpoint) {
+  ExprResult Result = buildConstantPatternValue(S, Endpoint, /*Diagnose=*/true);
+  if (Result.isInvalid() || Endpoint->isTypeDependent())
+    return Result;
+  if (!Endpoint->getType()->isIntegralOrEnumerationType()) {
+    S.Diag(Endpoint->getBeginLoc(), diag::err_range_pattern_not_integral)
+        << /*Endpoint=*/0 << Endpoint->getType();
+    return ExprError();
+  }
+  return Result;
+}
+
 static ExprResult buildStructuralValuePatternCondition(
     Sema &S, SourceLocation Loc, Expr *Subject, Expr *Pattern) {
   ExprResult ConvertedSubject = S.DefaultLvalueConversion(Subject);
@@ -1772,9 +1788,20 @@ Sema::ActOnExpressionPattern(Expr *E, bool IsPackExpansion) {
   return new (Context) ExpressionPattern(E, IsPackExpansion);
 }
 
+ActionResult<MatchPattern *>
+Sema::ActOnRangePattern(Expr *Lower, SourceLocation EllipsisLoc, Expr *Upper) {
+  return new (Context) RangePattern(Lower, EllipsisLoc, Upper);
+}
+
 bool Sema::CheckConstantExpressionPatterns(MatchPattern *Pattern) {
   if (auto *Expression = dyn_cast<ExpressionPattern>(Pattern))
     return checkPatternConstantExpression(*this, Expression->getExpr());
+  if (auto *Range = dyn_cast<RangePattern>(Pattern)) {
+    bool Invalid =
+        buildConstantRangeEndpoint(*this, Range->getLower()).isInvalid();
+    Invalid |= buildConstantRangeEndpoint(*this, Range->getUpper()).isInvalid();
+    return Invalid;
+  }
 
   bool Invalid = false;
   for (MatchPattern *Child : Pattern->children())
@@ -2851,6 +2878,9 @@ class MatchCandidatePlanner {
     case MatchPattern::DeclarationPatternClass:
       return canMatchDeclaration(cast<DeclarationPattern>(Pattern), Subject);
 
+    case MatchPattern::RangePatternClass:
+      return Subject->getType()->isIntegralOrEnumerationType();
+
     case MatchPattern::DecompositionPatternClass:
       return canMatchDecomposition(cast<DecompositionPattern>(Pattern),
                                    Subject);
@@ -3165,6 +3195,98 @@ static MatchPatternCheckResult checkBracedAlternativePattern(
   return CheckSubPattern(ProjectedRef.get());
 }
 
+static MatchPatternCheckResult
+checkRangePattern(Sema &S, Expr *Subject, RangePattern *Pattern,
+                  Sema::MatchPatternState &State) {
+  ExprResult Lower = buildConstantRangeEndpoint(S, Pattern->getLower());
+  ExprResult Upper = buildConstantRangeEndpoint(S, Pattern->getUpper());
+  if (Lower.isInvalid() || Upper.isInvalid())
+    return MatchPatternCheckResult::Error;
+  if (!Subject || Subject->isTypeDependent() ||
+      Lower.get()->isValueDependent() || Upper.get()->isValueDependent())
+    return MatchPatternCheckResult::Checked;
+
+  SourceLocation Loc = Pattern->getEllipsisLoc();
+  QualType SubjectType = Subject->getType().getUnqualifiedType();
+  if (!SubjectType->isIntegralOrEnumerationType()) {
+    S.Diag(Loc, diag::err_range_pattern_not_integral)
+        << /*Subject=*/1 << SubjectType;
+    return MatchPatternCheckResult::Error;
+  }
+  ExprResult Value = S.DefaultLvalueConversion(Subject);
+  if (Value.isInvalid())
+    return MatchPatternCheckResult::Error;
+  for (Expr *Endpoint : {Lower.get(), Upper.get()}) {
+    ExprResult LHS = Value;
+    ExprResult RHS = S.DefaultLvalueConversion(Endpoint);
+    if (RHS.isInvalid() ||
+        S.ConvertArithmeticOrEnumeralThreeWayCompareOperands(LHS, RHS, Loc)
+            .isNull())
+      return MatchPatternCheckResult::Error;
+  }
+
+  QualType IntegerType = SubjectType->isEnumeralType()
+                             ? SubjectType->castAsEnumDecl()->getIntegerType()
+                             : SubjectType;
+  bool IsBool = IntegerType->isBooleanType();
+  unsigned Width = IsBool ? 1 : S.Context.getIntWidth(IntegerType);
+  bool IsUnsigned = IsBool || IntegerType->isUnsignedIntegerType();
+  llvm::APSInt Min = llvm::APSInt::getMinValue(Width, IsUnsigned);
+  llvm::APSInt Max = llvm::APSInt::getMaxValue(Width, IsUnsigned);
+  llvm::APSInt LowerValue = Lower.get()->EvaluateKnownConstInt(S.Context);
+  llvm::APSInt UpperValue = Upper.get()->EvaluateKnownConstInt(S.Context);
+  if (llvm::APSInt::compareValues(LowerValue, Min) < 0)
+    LowerValue = Min;
+  if (llvm::APSInt::compareValues(UpperValue, Max) > 0)
+    UpperValue = Max;
+  bool IsEmpty = llvm::APSInt::compareValues(LowerValue, UpperValue) > 0;
+  MatchPatternInfo &Info = State.get(Pattern);
+  if (!IsEmpty) {
+    LowerValue = LowerValue.extOrTrunc(Width);
+    LowerValue.setIsUnsigned(IsUnsigned);
+    UpperValue = UpperValue.extOrTrunc(Width);
+    UpperValue.setIsUnsigned(IsUnsigned);
+  }
+  auto *Range = new (S.Context) MatchIntegralRangeTest{LowerValue, UpperValue};
+  S.Context.addDestruction(Range);
+  Info.IntegralRange = Range;
+  if (IsEmpty) {
+    Info.Condition =
+        new (S.Context) CXXBoolLiteralExpr(false, S.Context.BoolTy, Loc);
+    return MatchPatternCheckResult::Checked;
+  }
+
+  // Unsigned subtraction performs one subject read and avoids signed overflow,
+  // including ranges spanning the entire signed domain.
+  QualType PromotedType = S.Context.isPromotableIntegerType(IntegerType)
+                              ? S.Context.getPromotedIntegerType(IntegerType)
+                              : IntegerType;
+  QualType UnsignedType = S.Context.getCorrespondingUnsignedType(PromotedType);
+  unsigned UnsignedWidth = S.Context.getIntWidth(UnsignedType);
+  llvm::APInt LowerBits = LowerValue.extOrTrunc(UnsignedWidth);
+  llvm::APInt Span = UpperValue.extOrTrunc(UnsignedWidth) - LowerBits;
+  Value = S.BuildCXXNamedCast(
+      Loc, tok::kw_static_cast,
+      S.Context.getTrivialTypeSourceInfo(UnsignedType, Loc), Value.get(),
+      SourceRange(Loc, Loc), SourceRange(Loc, Loc));
+  if (Value.isInvalid())
+    return MatchPatternCheckResult::Error;
+  Expr *LowerLiteral =
+      IntegerLiteral::Create(S.Context, LowerBits, UnsignedType, Loc);
+  ExprResult Difference =
+      S.CreateBuiltinBinOp(Loc, BO_Sub, Value.get(), LowerLiteral);
+  if (Difference.isInvalid())
+    return MatchPatternCheckResult::Error;
+  Expr *SpanLiteral =
+      IntegerLiteral::Create(S.Context, Span, UnsignedType, Loc);
+  ExprResult Condition =
+      S.CreateBuiltinBinOp(Loc, BO_LE, Difference.get(), SpanLiteral);
+  if (Condition.isInvalid())
+    return MatchPatternCheckResult::Error;
+  Info.Condition = Condition.get();
+  return MatchPatternCheckResult::Checked;
+}
+
 Sema::MatchPatternCheckResult Sema::CheckCompleteMatchPatternImpl(
     Expr *Subject, MatchPattern *Pattern, MatchPatternState &State,
     MatchPatternCheckingContext *CheckingContext) {
@@ -3191,6 +3313,9 @@ Sema::MatchPatternCheckResult Sema::CheckCompleteMatchPatternImpl(
   switch (Pattern->getMatchPatternClass()) {
   case MatchPattern::WildcardPatternClass:
     break;
+  case MatchPattern::RangePatternClass:
+    return checkRangePattern(*this, Subject, cast<RangePattern>(Pattern),
+                             State);
   case MatchPattern::ExpressionPatternClass: {
     // Subject is dependent.
     if (!Subject)
@@ -3765,6 +3890,7 @@ bool Sema::isMatchPatternIrrefutable(MatchPattern *Pattern,
     return true;
 
   case MatchPattern::ExpressionPatternClass:
+  case MatchPattern::RangePatternClass:
     return false;
 
   case MatchPattern::ParenPatternClass:

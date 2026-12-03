@@ -11569,6 +11569,8 @@ public:
   ActOnWildcardPattern(SourceLocation Loc, bool IsPackExpansion = false);
   ActionResult<MatchPattern *> ActOnExpressionPattern(Expr *SubExpr,
                                                       bool IsPackExpansion = false);
+  ActionResult<MatchPattern *>
+  ActOnRangePattern(Expr *Lower, SourceLocation EllipsisLoc, Expr *Upper);
   bool CheckConstantExpressionPatterns(MatchPattern *Pattern);
   ActionResult<MatchPattern *> ActOnParenPattern(SourceRange Parens,
                                                  MatchPattern *SubPattern);

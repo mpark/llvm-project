@@ -95,6 +95,7 @@ public:
   enum MatchPatternClass {
     WildcardPatternClass,
     ExpressionPatternClass,
+    RangePatternClass,
     ParenPatternClass,
     DeclarationPatternClass,
     TypePatternClass,
@@ -229,6 +230,35 @@ public:
 
   llvm::iterator_range<const MatchPattern *const *> children() const {
     return const_cast<ExpressionPattern *>(this)->children();
+  }
+};
+
+class RangePattern final : public MatchPattern {
+  Expr *Lower;
+  Expr *Upper;
+  SourceLocation EllipsisLoc;
+
+public:
+  RangePattern(Expr *Lower, SourceLocation EllipsisLoc, Expr *Upper);
+
+  static bool classof(const MatchPattern *P) {
+    return P->getMatchPatternClass() == RangePatternClass;
+  }
+
+  const Expr *getLower() const { return Lower; }
+  Expr *getLower() { return Lower; }
+  const Expr *getUpper() const { return Upper; }
+  Expr *getUpper() { return Upper; }
+  SourceLocation getEllipsisLoc() const { return EllipsisLoc; }
+  SourceLocation getBeginLoc() const;
+  SourceLocation getEndLoc() const;
+
+  llvm::iterator_range<MatchPattern **> children() {
+    return {nullptr, nullptr};
+  }
+
+  llvm::iterator_range<const MatchPattern *const *> children() const {
+    return const_cast<RangePattern *>(this)->children();
   }
 };
 
@@ -615,6 +645,17 @@ struct MatchIntegralPatternTest {
   llvm::APSInt Value;
 };
 
+struct MatchIntegralRangeTest {
+  llvm::APSInt Lower;
+  llvm::APSInt Upper;
+
+  bool isEmpty() const { return llvm::APSInt::compareValues(Lower, Upper) > 0; }
+  bool contains(const llvm::APSInt &Value) const {
+    return llvm::APSInt::compareValues(Lower, Value) <= 0 &&
+           llvm::APSInt::compareValues(Value, Upper) <= 0;
+  }
+};
+
 /// Semantic state produced while checking one instantiation of a pattern.
 ///
 /// MatchPattern nodes describe source syntax and can be shared by multiple
@@ -626,6 +667,7 @@ struct MatchPatternInfo {
   MatchProjection *Projection = nullptr;
   MatchPatternTestKind TestKind = MatchPatternTestKind::None;
   const MatchIntegralPatternTest *IntegralTest = nullptr;
+  const MatchIntegralRangeTest *IntegralRange = nullptr;
   const MatchAlternativeProjectionInfo *Alternatives = nullptr;
   ArrayRef<unsigned> SelectedAlternatives;
   ArrayRef<unsigned char> ViableOrAlternatives;

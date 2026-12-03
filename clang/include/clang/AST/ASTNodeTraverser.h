@@ -1133,6 +1133,10 @@ public:
       case MatchPattern::ExpressionPatternClass:
         Visit(static_cast<const ExpressionPattern *>(Node)->getExpr());
         break;
+      case MatchPattern::RangePatternClass:
+        Visit(static_cast<const RangePattern *>(Node)->getLower());
+        Visit(static_cast<const RangePattern *>(Node)->getUpper());
+        break;
       case MatchPattern::DeclarationPatternClass:
         Visit(static_cast<const DeclarationPattern *>(Node)->getDeclaration());
         break;

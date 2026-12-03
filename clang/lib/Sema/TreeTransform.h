@@ -4590,6 +4590,17 @@ public:
         return Pattern;
       return getSema().ActOnExpressionPattern(E.get());
     }
+    case MatchPattern::RangePatternClass: {
+      auto *P = cast<RangePattern>(Pattern);
+      ExprResult Lower = getDerived().TransformExpr(P->getLower());
+      ExprResult Upper = getDerived().TransformExpr(P->getUpper());
+      if (Lower.isInvalid() || Upper.isInvalid())
+        return true;
+      if (Lower.get() == P->getLower() && Upper.get() == P->getUpper())
+        return Pattern;
+      return getSema().ActOnRangePattern(Lower.get(), P->getEllipsisLoc(),
+                                         Upper.get());
+    }
     case MatchPattern::ParenPatternClass: {
       auto *P = static_cast<ParenPattern *>(Pattern);
       ActionResult<MatchPattern *> Sub =

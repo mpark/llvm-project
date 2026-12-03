@@ -3194,6 +3194,13 @@ void StmtPrinter::PrintMatchPattern(const MatchPattern *Pattern) {
     PrintExpr(const_cast<Expr *>(P->getExpr()));
     return;
   }
+  case MatchPattern::RangePatternClass: {
+    const auto *P = static_cast<const RangePattern *>(Pattern);
+    PrintExpr(const_cast<Expr *>(P->getLower()));
+    OS << " ... ";
+    PrintExpr(const_cast<Expr *>(P->getUpper()));
+    return;
+  }
   case MatchPattern::ParenPatternClass: {
     const auto *P = static_cast<const ParenPattern *>(Pattern);
     OS << '(';

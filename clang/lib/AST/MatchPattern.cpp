@@ -200,7 +200,10 @@ void clang::visitMatchPatternEvaluation(
   auto VisitPattern = [&](const MatchPattern *P, auto &Recurse) -> void {
     if (const auto *Expression = dyn_cast<ExpressionPattern>(P))
       VisitStatement(Expression->getExpr());
-    else if (const auto *Declaration = dyn_cast<DeclarationPattern>(P))
+    else if (const auto *Range = dyn_cast<RangePattern>(P)) {
+      VisitStatement(Range->getLower());
+      VisitStatement(Range->getUpper());
+    } else if (const auto *Declaration = dyn_cast<DeclarationPattern>(P))
       VisitDeclaration(Declaration->getDeclaration());
     if (const auto *Alternative = dyn_cast<AlternativePattern>(P))
       if (const MatchPattern *Selector = Alternative->getSelector())
@@ -245,6 +248,8 @@ const char *MatchPattern::getMatchPatternClassName() const {
     return "WildcardPattern";
   case ExpressionPatternClass:
     return "ExpressionPattern";
+  case RangePatternClass:
+    return "RangePattern";
   case ParenPatternClass:
     return "ParenPattern";
   case DeclarationPatternClass:
@@ -269,6 +274,8 @@ SourceLocation MatchPattern::getBeginLoc() const {
     return static_cast<const WildcardPattern *>(this)->getBeginLoc();
   case ExpressionPatternClass:
     return static_cast<const ExpressionPattern *>(this)->getBeginLoc();
+  case RangePatternClass:
+    return static_cast<const RangePattern *>(this)->getBeginLoc();
   case ParenPatternClass:
     return static_cast<const ParenPattern *>(this)->getBeginLoc();
   case DeclarationPatternClass:
@@ -293,6 +300,8 @@ SourceLocation MatchPattern::getEndLoc() const {
     return static_cast<const WildcardPattern *>(this)->getEndLoc();
   case ExpressionPatternClass:
     return static_cast<const ExpressionPattern *>(this)->getEndLoc();
+  case RangePatternClass:
+    return static_cast<const RangePattern *>(this)->getEndLoc();
   case ParenPatternClass:
     return static_cast<const ParenPattern *>(this)->getEndLoc();
   case DeclarationPatternClass:
@@ -317,6 +326,8 @@ llvm::iterator_range<MatchPattern **> MatchPattern::children() {
     return static_cast<WildcardPattern *>(this)->children();
   case ExpressionPatternClass:
     return static_cast<ExpressionPattern *>(this)->children();
+  case RangePatternClass:
+    return static_cast<RangePattern *>(this)->children();
   case ParenPatternClass:
     return static_cast<ParenPattern *>(this)->children();
   case DeclarationPatternClass:
@@ -348,6 +359,18 @@ SourceLocation ExpressionPattern::getBeginLoc() const {
 SourceLocation ExpressionPattern::getEndLoc() const {
   return E->getEndLoc();
 }
+
+RangePattern::RangePattern(Expr *Lower, SourceLocation EllipsisLoc, Expr *Upper)
+    : MatchPattern(RangePatternClass), Lower(Lower), Upper(Upper),
+      EllipsisLoc(EllipsisLoc) {
+  setDependence(Lower->getDependence() | Upper->getDependence());
+}
+
+SourceLocation RangePattern::getBeginLoc() const {
+  return Lower->getBeginLoc();
+}
+
+SourceLocation RangePattern::getEndLoc() const { return Upper->getEndLoc(); }
 
 DeclarationPattern::DeclarationPattern(VarDecl *Declaration,
                                        SourceRange WrittenRange,

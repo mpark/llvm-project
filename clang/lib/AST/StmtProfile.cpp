@@ -263,6 +263,12 @@ void StmtProfiler::VisitMatchPattern(const MatchPattern *P) {
     Visit(EP->getExpr());
     return;
   }
+  case MatchPattern::RangePatternClass: {
+    const auto *Range = static_cast<const RangePattern *>(P);
+    Visit(Range->getLower());
+    Visit(Range->getUpper());
+    return;
+  }
   case MatchPattern::ParenPatternClass:
     VisitMatchPattern(static_cast<const ParenPattern *>(P)->getSubPattern());
     return;

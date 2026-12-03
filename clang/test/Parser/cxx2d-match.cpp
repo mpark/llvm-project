@@ -1022,7 +1022,7 @@ int test_pack_expansion_in_decomposition_pattern(const int (&p)[N]) {
 
 template <int... Is, int N>
 void test_non_pattern_pack_expansion(const int (&p)[N]) {
-  match(p, case [(Is...)]); // expected-error {{expected ')'}} expected-note {{to match this '('}}
+  match(p, case [(Is...)]); // expected-error {{pack expansion must appear directly within a decomposition pattern}}
   match(p, case auto&& ...elements); // expected-error {{declaration pattern pack must appear directly within a decomposition pattern}}
-  match(p, case Is...); // expected-error {{expected ')'}} expected-note {{to match this '('}}
+  match(p, case Is...); // expected-error {{pack expansion must appear directly within a decomposition pattern}}
 }
