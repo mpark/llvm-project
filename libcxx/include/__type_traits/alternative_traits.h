@@ -61,10 +61,17 @@ struct alternative_traits<_Tp*> {
   template <state _State, class _Self>
     requires(_State == state::value)
   _LIBCPP_HIDE_FROM_ABI static constexpr decltype(auto) get(_Self&& __self) noexcept {
-    return match constexpr (is_void_v<_Tp>) -> decltype(auto) {
-      case true => ;
-      case false => *std::forward<_Self>(__self);
-    };
+    // FIXME: match constexpr is not yet usable with import std because match AST
+    // serialization is not implemented.
+    // return match constexpr (is_void_v<_Tp>) -> decltype(auto) {
+    //   case true => ;
+    //   case false => *std::forward<_Self>(__self);
+    // };
+
+    if constexpr (is_void_v<_Tp>)
+      return;
+    else
+      return *std::forward<_Self>(__self);
   }
 };
 

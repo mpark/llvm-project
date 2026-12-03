@@ -15,6 +15,11 @@ export namespace std {
   using std::false_type;
   using std::true_type;
 
+#if _LIBCPP_STD_VER >= 29 && __has_feature(pattern_matching)
+  using std::alternative_info;
+  using std::alternative_traits;
+#endif
+
   // [meta.unary.cat], primary type categories
   using std::is_array;
   using std::is_class;
