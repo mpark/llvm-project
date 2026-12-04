@@ -14889,7 +14889,8 @@ def err_pattern_declaration_else_fallthrough : Error<
 def err_pattern_declaration_requires_compound_scope : Error<
   "a pattern declaration must appear directly in a compound statement">;
 def err_match_not_exhaustive : Error<
-  "match expression is not exhaustive%select{|; example of a missing case: %1}0">;
+  "match expression is not exhaustive%select{|; example of a missing case: %1}0 "
+  "(subject type %2)">;
 def err_match_handler_type_mismatch : Error<
   "match handler yields type %0, conflicting with previously deduced type %1">;
 def err_dependent_match_result_type_missing_body : Error<

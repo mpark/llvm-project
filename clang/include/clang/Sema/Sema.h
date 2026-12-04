@@ -11839,6 +11839,11 @@ public:
       bool DiagnoseExhaustiveness = true,
       bool UseResolvedInstantiationDependentPatterns = false);
 
+  /// Read advertised states for a diagnostic without checking index or get.
+  const MatchAlternativeDomain *
+  LookupMatchAlternativeDomainForDiagnostic(SourceLocation Loc,
+                                            QualType SubjectType);
+
   ///@}
 
   //

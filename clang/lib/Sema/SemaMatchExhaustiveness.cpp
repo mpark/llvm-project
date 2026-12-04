@@ -16,6 +16,7 @@
 #include "clang/AST/TemplateBase.h"
 #include "clang/AST/Type.h"
 #include "clang/Sema/Sema.h"
+#include "llvm/ADT/DenseMap.h"
 
 #include <memory>
 #include <optional>
@@ -26,6 +27,19 @@ namespace {
 
 enum class Usefulness { NotUseful, MaybeUseful, Useful };
 enum class ConstructorDomain { Required, RequiredAndResidual };
+
+struct MatchWitnessContext {
+  SourceLocation Loc;
+  llvm::DenseMap<QualType, const MatchAlternativeDomain *> Domains;
+
+  const MatchAlternativeDomain *getDomain(Sema &S, QualType Type) {
+    Type = Type.getCanonicalType().getUnqualifiedType();
+    auto [It, Inserted] = Domains.try_emplace(Type, nullptr);
+    if (Inserted)
+      It->second = S.LookupMatchAlternativeDomainForDiagnostic(Loc, Type);
+    return It->second;
+  }
+};
 
 struct CtorKey {
   enum Kind {
@@ -49,6 +63,7 @@ struct CtorKey {
   SmallVector<QualType, 4> FieldTypes;
   QualType AlternativeOwnerType;
   unsigned AlternativeIndex = 0;
+  const MatchAlternativeDomain *AlternativeDomain = nullptr;
   const MatchAlternativeProjectionInfo *Alternatives = nullptr;
   QualType OpenAlternativeType;
   bool IsOpenAlternativeInitialization = false;
@@ -104,14 +119,21 @@ struct CtorKey {
     return C;
   }
 
-  static CtorKey alternativeCtor(const MatchAlternativeProjectionInfo *Info,
-                                 unsigned Index) {
+  static CtorKey
+  alternativeCtor(const MatchAlternativeDomain *Domain, unsigned Index,
+                  const MatchAlternativeProjectionInfo *Info = nullptr) {
     CtorKey C;
     C.K = Alternative;
-    C.AlternativeOwnerType = Info->Domain->TraitsType;
+    C.AlternativeOwnerType = Domain->TraitsType;
     C.AlternativeIndex = Index;
+    C.AlternativeDomain = Domain;
     C.Alternatives = Info;
     return C;
+  }
+
+  static CtorKey alternativeCtor(const MatchAlternativeProjectionInfo *Info,
+                                 unsigned Index) {
+    return alternativeCtor(Info->Domain, Index, Info);
   }
 
   static CtorKey alternativeRestCtor(QualType OwnerType) {
@@ -236,14 +258,6 @@ struct CoveragePattern {
 using PatternRow = SmallVector<CoveragePattern, 4>;
 using TypeRow = SmallVector<QualType, 4>;
 using CoveragePatterns = SmallVector<CoveragePattern, 4>;
-
-bool containsOpaquePattern(const CoveragePattern &Pattern) {
-  if (Pattern.K == CoveragePattern::Opaque)
-    return true;
-  return llvm::any_of(Pattern.Fields, [](const auto &Field) {
-    return containsOpaquePattern(*Field);
-  });
-}
 
 struct IntegralValueDomain {
   llvm::APSInt Min;
@@ -803,14 +817,17 @@ void appendCtorFields(const CoveragePattern &P, const CtorKey &C,
     }
     return;
   case CtorKey::Alternative:
-    if (!C.Alternatives->Domain->States[C.AlternativeIndex].isProjectable())
+    if (!C.AlternativeDomain->States[C.AlternativeIndex].isProjectable())
       return;
     if (P.K == CoveragePattern::Ctor && P.C == C && !P.Fields.empty()) {
       OutPatterns.push_back(*P.Fields.front());
       OutTypes.push_back(P.FieldTypes.front());
     } else {
       OutPatterns.push_back(CoveragePattern::wild(P.Loc));
-      OutTypes.push_back(C.Alternatives->Types[C.AlternativeIndex]);
+      OutTypes.push_back(
+          C.Alternatives
+              ? C.Alternatives->Types[C.AlternativeIndex]
+              : C.AlternativeDomain->States[C.AlternativeIndex].Type);
     }
     return;
   case CtorKey::AlternativeRest:
@@ -947,8 +964,8 @@ rangePartitionValues(const IntegralValueDomain &Domain,
 
 std::optional<SmallVector<CtorKey, 4>>
 constructorsForType(Sema &S, QualType Type, ArrayRef<PatternRow> Matrix,
-                    const CoveragePattern &Candidate,
-                    ConstructorDomain Domain) {
+                    const CoveragePattern &Candidate, ConstructorDomain Domain,
+                    MatchWitnessContext *WitnessContext) {
   Type = Type.getNonReferenceType().getUnqualifiedType();
   SmallVector<CtorKey, 4> Ctors;
 
@@ -1081,16 +1098,20 @@ constructorsForType(Sema &S, QualType Type, ArrayRef<PatternRow> Matrix,
       return Ctors;
   }
 
-  auto AddAlternatives = [&](const CoveragePattern &P) -> bool {
-    if (P.K != CoveragePattern::Ctor || P.C.K != CtorKey::Alternative)
-      return false;
-    for (unsigned I = 0; I < P.C.Alternatives->Domain->States.size(); ++I)
-      Ctors.push_back(CtorKey::alternativeCtor(P.C.Alternatives, I));
+  auto AddAlternativeDomain = [&](const MatchAlternativeDomain *Alternatives,
+                                  const MatchAlternativeProjectionInfo *Info) {
+    for (unsigned I = 0; I < Alternatives->States.size(); ++I)
+      Ctors.push_back(CtorKey::alternativeCtor(Alternatives, I, Info));
     // A protocol can advertise an out-of-range state, such as a valueless
     // variant, without making that state required for exhaustiveness.
     if (Domain == ConstructorDomain::RequiredAndResidual &&
-        !P.C.Alternatives->Domain->IsExhaustive)
-      Ctors.push_back(CtorKey::alternativeRestCtor(P.C.AlternativeOwnerType));
+        !Alternatives->IsExhaustive)
+      Ctors.push_back(CtorKey::alternativeRestCtor(Alternatives->TraitsType));
+  };
+  auto AddAlternatives = [&](const CoveragePattern &P) -> bool {
+    if (P.K != CoveragePattern::Ctor || P.C.K != CtorKey::Alternative)
+      return false;
+    AddAlternativeDomain(P.C.AlternativeDomain, P.C.Alternatives);
     return true;
   };
 
@@ -1100,6 +1121,12 @@ constructorsForType(Sema &S, QualType Type, ArrayRef<PatternRow> Matrix,
     if (!Row.empty() && AddAlternatives(Row.front()))
       return Ctors;
   }
+
+  if (WitnessContext)
+    if (const auto *Alternatives = WitnessContext->getDomain(S, Type)) {
+      AddAlternativeDomain(Alternatives, /*Info=*/nullptr);
+      return Ctors;
+    }
 
   std::optional<CtorKey> OpenPrototype;
   SmallVector<std::pair<QualType, bool>, 4> OpenTypes;
@@ -1144,7 +1171,8 @@ constructorsForType(Sema &S, QualType Type, ArrayRef<PatternRow> Matrix,
 
 Usefulness isUseful(Sema &S, ArrayRef<PatternRow> Matrix, PatternRow Candidate,
                     TypeRow Types, ConstructorDomain Domain,
-                    SmallVectorImpl<CtorKey> *Witness) {
+                    SmallVectorImpl<CtorKey> *Witness,
+                    MatchWitnessContext *WitnessContext = nullptr) {
   if (Candidate.empty())
     return Matrix.empty() ? Usefulness::Useful : Usefulness::NotUseful;
   if (Types.empty() || Types.front().isNull())
@@ -1153,9 +1181,9 @@ Usefulness isUseful(Sema &S, ArrayRef<PatternRow> Matrix, PatternRow Candidate,
   const CoveragePattern &Head = Candidate.front();
   if (Head.K == CoveragePattern::Opaque) {
     Candidate.front() = CoveragePattern::wild(Head.Loc);
-    Usefulness Remaining =
-        isUseful(S, Matrix, std::move(Candidate), std::move(Types),
-                 ConstructorDomain::RequiredAndResidual, nullptr);
+    Usefulness Remaining = isUseful(
+        S, Matrix, std::move(Candidate), std::move(Types),
+        ConstructorDomain::RequiredAndResidual, nullptr, WitnessContext);
     return Remaining == Usefulness::NotUseful ? Usefulness::NotUseful
                                               : Usefulness::MaybeUseful;
   }
@@ -1184,7 +1212,7 @@ Usefulness isUseful(Sema &S, ArrayRef<PatternRow> Matrix, PatternRow Candidate,
 
       bool UncoveredAlternative =
           C.K == CtorKey::Alternative &&
-          C.Alternatives->Domain->States[C.AlternativeIndex].isProjectable() &&
+          C.AlternativeDomain->States[C.AlternativeIndex].isProjectable() &&
           SpecializedMatrix.empty();
       if (UncoveredAlternative) {
         assert(!SpecializedCandidate.empty() && !SpecializedTypes.empty());
@@ -1196,7 +1224,7 @@ Usefulness isUseful(Sema &S, ArrayRef<PatternRow> Matrix, PatternRow Candidate,
       Usefulness Result =
           isUseful(S, SpecializedMatrix, std::move(SpecializedCandidate),
                    std::move(SpecializedTypes), Domain,
-                   Witness ? &SubWitness : nullptr);
+                   Witness ? &SubWitness : nullptr, WitnessContext);
       if (Result == Usefulness::Useful) {
         if (Witness) {
           Witness->push_back(C);
@@ -1217,7 +1245,8 @@ Usefulness isUseful(Sema &S, ArrayRef<PatternRow> Matrix, PatternRow Candidate,
     return CheckConstructors(ArrayRef(Ctor));
   }
 
-  auto KnownCtors = constructorsForType(S, Types.front(), Matrix, Head, Domain);
+  auto KnownCtors = constructorsForType(S, Types.front(), Matrix, Head, Domain,
+                                        WitnessContext);
   if (KnownCtors)
     return CheckConstructors(*KnownCtors);
 
@@ -1235,7 +1264,7 @@ Usefulness isUseful(Sema &S, ArrayRef<PatternRow> Matrix, PatternRow Candidate,
   SmallVector<CtorKey, 4> SubWitness;
   Usefulness Result =
       isUseful(S, DefaultMatrix, std::move(Candidate), std::move(Types), Domain,
-               Witness ? &SubWitness : nullptr);
+               Witness ? &SubWitness : nullptr, WitnessContext);
   if (Result == Usefulness::Useful && Witness) {
     Witness->push_back(CtorKey::wildcardCtor());
     Witness->append(SubWitness.begin(), SubWitness.end());
@@ -1316,7 +1345,7 @@ std::string printWitnessPattern(ASTContext &Context, ArrayRef<CtorKey> Witness,
   const CtorKey &C = Witness[Offset++];
   if (C.K == CtorKey::Alternative) {
     const MatchAlternativeState &State =
-        C.Alternatives->Domain->States[C.AlternativeIndex];
+        C.AlternativeDomain->States[C.AlternativeIndex];
     if (State.IsEmpty)
       return "{}";
     if (State.ValueDeclaration &&
@@ -1327,6 +1356,8 @@ std::string printWitnessPattern(ASTContext &Context, ArrayRef<CtorKey> Witness,
     if (State.isProjectable()) {
       if (Offset < Witness.size() && Witness[Offset].K == CtorKey::Wildcard) {
         ++Offset;
+        if (!C.Alternatives)
+          return "{ " + printTypePattern(Context, State.Type) + ": _ }";
         return "{ " +
                printTypePattern(Context,
                                 C.Alternatives->Types[C.AlternativeIndex]) +
@@ -1334,7 +1365,7 @@ std::string printWitnessPattern(ASTContext &Context, ArrayRef<CtorKey> Witness,
       }
       return "{ " + printWitnessPattern(Context, Witness, Offset) + " }";
     }
-    if (C.Alternatives->HasParameterizedIndexName)
+    if (C.Alternatives && C.Alternatives->HasParameterizedIndexName)
       return "{ .index<" + llvm::utostr(C.AlternativeIndex) + "> }";
     return "_";
   }
@@ -1411,16 +1442,12 @@ struct Sema::MatchUsefulnessContext::Impl {
   SmallVector<PatternRow, 8> CoverageMatrix;
   SmallVector<Candidate, 16> Candidates;
   bool HasUnresolvedPattern = false;
-  bool HasOpaquePattern = false;
 
   explicit Impl(QualType SubjectType) { InitialTypes.push_back(SubjectType); }
 
   Usefulness addCandidate(Sema &S, unsigned CaseIndex,
                           CoveragePatterns Patterns, bool ContributesCoverage,
-                          bool ClassifyContinuation,
-                          bool RecordOpaquePattern) {
-    if (RecordOpaquePattern)
-      HasOpaquePattern |= llvm::any_of(Patterns, containsOpaquePattern);
+                          bool ClassifyContinuation) {
     bool AnyUseful = false;
     bool AnyMaybeUseful = false;
     for (const CoveragePattern &Pattern : Patterns) {
@@ -1465,8 +1492,7 @@ Sema::MatchPatternUsefulness Sema::UpdateMatchUsefulness(
                                            State.InitialTypes.front());
   Usefulness Result = State.addCandidate(*this, CaseIndex, std::move(Patterns),
                                          ContributesCoverage,
-                                         /*ClassifyContinuation=*/true,
-                                         /*RecordOpaquePattern=*/true);
+                                         /*ClassifyContinuation=*/true);
   if (Result == Usefulness::Useful)
     return MatchPatternUsefulness::Useful;
   if (Result == Usefulness::MaybeUseful)
@@ -1490,8 +1516,7 @@ bool Sema::TryPruneCoveredMatchSubject(MatchUsefulnessContext &Context,
 
   State.addCandidate(*this, CaseIndex, CoveragePatterns{std::move(Domain)},
                      /*ContributesCoverage=*/false,
-                     /*ClassifyContinuation=*/false,
-                     /*RecordOpaquePattern=*/false);
+                     /*ClassifyContinuation=*/false);
   return true;
 }
 
@@ -1529,8 +1554,7 @@ void Sema::RecordCoveredMatchCandidateDomain(
   Context.State->addCandidate(*this, CaseIndex,
                               CoveragePatterns{std::move(Domain)},
                               /*ContributesCoverage=*/false,
-                              /*ClassifyContinuation=*/false,
-                              /*RecordOpaquePattern=*/false);
+                              /*ClassifyContinuation=*/false);
 }
 
 std::optional<Sema::MatchExhaustivenessResult>
@@ -1622,15 +1646,19 @@ Sema::FinalizeMatchUsefulness(MatchUsefulnessContext &UsefulnessContext,
 
   PatternRow WildRow;
   WildRow.push_back(CoveragePattern::wild(Subject->getBeginLoc()));
-  SmallVector<CtorKey, 4> Witness;
   Usefulness Exhaustive =
       isUseful(*this, State.CoverageMatrix, WildRow, State.InitialTypes,
-               ConstructorDomain::Required, &Witness);
+               ConstructorDomain::Required, nullptr);
   if (DiagnoseExhaustiveness && Exhaustive == Usefulness::Useful) {
-    std::string Missing =
-        State.HasOpaquePattern ? "_" : printWitness(Context, Witness);
+    MatchWitnessContext WitnessContext{Subject->getBeginLoc(), {}};
+    SmallVector<CtorKey, 4> Witness;
+    std::string Missing = "_";
+    if (isUseful(*this, State.CoverageMatrix, WildRow, State.InitialTypes,
+                 ConstructorDomain::Required, &Witness,
+                 &WitnessContext) == Usefulness::Useful)
+      Missing = printWitness(Context, Witness);
     Diag(Subject->getBeginLoc(), diag::err_match_not_exhaustive)
-        << true << Missing;
+        << true << Missing << SubjectType;
   }
 
   bool IsFullyCovered =
@@ -1663,8 +1691,7 @@ Sema::CheckMatchExhaustiveness(Expr *Subject, ArrayRef<MatchCase> Cases,
         *this, Case.Pattern, Case.PatternInstantiation, Subject->getType());
     Usefulness.State->addCandidate(*this, Case.CaseIndex, std::move(Patterns),
                                    /*ContributesCoverage=*/!hasGuard(Case),
-                                   /*ClassifyContinuation=*/false,
-                                   /*RecordOpaquePattern=*/true);
+                                   /*ClassifyContinuation=*/false);
   }
   return FinalizeMatchUsefulness(Usefulness, Subject, Cases,
                                  DiagnoseExhaustiveness);

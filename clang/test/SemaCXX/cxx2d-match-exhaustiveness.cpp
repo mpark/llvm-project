@@ -14,7 +14,7 @@ struct IndexedState {
 };
 
 int missing_bool(bool b) {
-  return match (b) { // expected-error {{match expression is not exhaustive; example of a missing case: false}}
+  return match (b) { // expected-error {{match expression is not exhaustive; example of a missing case: false (subject type 'bool')}}
     case true => 1;
   };
 }
@@ -486,6 +486,8 @@ inline constexpr FiniteChoice FiniteFirstAlias{0};
 inline constexpr FiniteChoice FiniteSecond{1};
 inline constexpr FiniteChoice FiniteThird{2};
 
+bool operator==(int, FiniteChoice);
+
 template<>
 struct std::alternative_traits<FiniteChoice> {
   static constexpr alternative_info alternatives[] = {
@@ -529,6 +531,20 @@ int missing_singleton_state(FiniteChoice value) {
   };
 }
 
+int opaque_comparison_preserves_advertised_witness(FiniteChoice value) {
+  return match (value) { // expected-error {{match expression is not exhaustive; example of a missing case: FiniteFirst}}
+    case 0 => 0;
+  };
+}
+
+int opaque_comparison_preserves_remaining_witness(FiniteChoice value) {
+  return match (value) { // expected-error {{match expression is not exhaustive; example of a missing case: FiniteThird}}
+    case FiniteFirst => 0;
+    case FiniteSecond => 1;
+    case 2 => 2;
+  };
+}
+
 int singleton_alias_is_redundant(FiniteChoice value) {
   return match (value) {
     case FiniteFirst => 0;
@@ -569,7 +585,7 @@ struct std::alternative_traits<ClassifiedChoice> {
 
 int unrepresented_values_do_not_contribute_to_exhaustiveness(
     ClassifiedChoice value) {
-  return match (value) { // expected-error {{match expression is not exhaustive; example of a missing case: _}}
+  return match (value) { // expected-error {{match expression is not exhaustive; example of a missing case: _ (subject type 'ClassifiedChoice')}}
     case ClassifiedFirst => 0;
     case ClassifiedSecond => 1;
   };
@@ -587,12 +603,66 @@ struct FiniteChoiceAndBool {
   bool flag;
 };
 
+int opaque_nested_comparison_preserves_advertised_witness(
+    FiniteChoiceAndBool value) {
+  return match (value) { // expected-error {{match expression is not exhaustive; example of a missing case: [FiniteFirst, false]}}
+    case [0, _] => 0;
+  };
+}
+
 int singleton_state_coverage_is_recursive(FiniteChoiceAndBool value) {
   return match (value) {
     case [FiniteFirst, _] => 0;
     case [FiniteSecond, _] => 1;
     case [FiniteThird, false] => 2;
     case [FiniteThird, true] => 3;
+  };
+}
+
+struct UninstantiatedIndexChoice {
+  unsigned state;
+};
+inline constexpr UninstantiatedIndexChoice UninstantiatedFirst{0};
+
+template<>
+struct std::alternative_traits<UninstantiatedIndexChoice> {
+  static constexpr alternative_info alternatives[] = {^^UninstantiatedFirst};
+  static constexpr bool has_residual_states = false;
+
+  template<class T>
+  static constexpr auto index(T value) noexcept {
+    static_assert(sizeof(T) == 0);
+    return value.state;
+  }
+};
+
+int guarded_case_witness_does_not_instantiate_index(
+    UninstantiatedIndexChoice value, bool cond) {
+  return match (value) { // expected-error {{match expression is not exhaustive; example of a missing case: UninstantiatedFirst}}
+    case _ if (cond) => 0;
+  };
+}
+
+struct UninstantiatedGetChoice {};
+
+template<>
+struct std::alternative_traits<UninstantiatedGetChoice> {
+  static constexpr alternative_info alternatives[] = {^^int};
+  static constexpr bool has_residual_states = false;
+
+  static constexpr unsigned index(UninstantiatedGetChoice) noexcept { return 0; }
+
+  template<unsigned I>
+  static constexpr auto get(UninstantiatedGetChoice) {
+    static_assert(I != I);
+    return 0;
+  }
+};
+
+int guarded_case_witness_does_not_instantiate_get(
+    UninstantiatedGetChoice value, bool cond) {
+  return match (value) { // expected-error {{match expression is not exhaustive; example of a missing case: { int: _ }}}
+    case _ if (cond) => 0;
   };
 }
 

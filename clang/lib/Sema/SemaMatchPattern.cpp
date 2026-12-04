@@ -1044,6 +1044,17 @@ static bool alternativeValueMatchesPattern(Sema &S, Expr *Pattern,
   return PatternID == AdvertisedID;
 }
 
+const MatchAlternativeDomain *
+Sema::LookupMatchAlternativeDomainForDiagnostic(SourceLocation Loc,
+                                                QualType SubjectType) {
+  AlternativeTraitsInfo Traits;
+  if (!tryLookupAlternativeTraitsForValuePattern(*this, Loc, SubjectType,
+                                                 Traits,
+                                                 /*Cache=*/nullptr))
+    return nullptr;
+  return Traits.Domain;
+}
+
 static bool buildAlternativeValuePatternCondition(
     Sema &S, SourceLocation Loc, Expr *Subject,
     const AlternativeTraitsInfo &Traits, MatchPatternInfo &PatternInfo,

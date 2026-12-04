@@ -48,6 +48,39 @@ int missing_partial_ordering(std::partial_ordering value) {
   };
 }
 
+int partial_ordering_patterns_on_integer_comparison() {
+  return match (1 <=> 2) { // expected-error {{match expression is not exhaustive; example of a missing case: std::strong_ordering::less (subject type 'const std::strong_ordering')}}
+    case std::partial_ordering::less => -1;
+    case std::partial_ordering::equivalent => 0;
+    case std::partial_ordering::greater => 1;
+    case std::partial_ordering::unordered => 2;
+  };
+}
+
+int weak_ordering_patterns_on_strong_ordering(std::strong_ordering value) {
+  return match (value) { // expected-error {{match expression is not exhaustive; example of a missing case: std::strong_ordering::less (subject type 'std::strong_ordering')}}
+    case std::weak_ordering::less => -1;
+    case std::weak_ordering::equivalent => 0;
+    case std::weak_ordering::greater => 1;
+  };
+}
+
+int mixed_ordering_categories(std::strong_ordering value) {
+  return match (value) { // expected-error {{match expression is not exhaustive; example of a missing case: std::strong_ordering::less (subject type 'std::strong_ordering')}}
+    case std::partial_ordering::less => -1;
+    case std::strong_ordering::equal => 0;
+    case std::strong_ordering::greater => 1;
+  };
+}
+
+int partially_covered_strong_ordering(std::strong_ordering value) {
+  return match (value) { // expected-error {{match expression is not exhaustive; example of a missing case: std::strong_ordering::greater}}
+    case std::strong_ordering::less => -1;
+    case std::strong_ordering::equal => 0;
+    case std::partial_ordering::greater => 1;
+  };
+}
+
 struct ReflectedChoice {
   unsigned value;
 };
