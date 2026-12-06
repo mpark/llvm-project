@@ -2590,6 +2590,57 @@ CodeGenFunction::EmitMatchDecisionTest(const MatchDecisionTest &Test) {
   return Condition;
 }
 
+llvm::Value *
+CodeGenFunction::EmitMatchBulkEquality(ArrayRef<MatchDecisionTest> Tests) {
+  assert(Tests.size() > 1 && "expected multiple bulk equality tests");
+  for (const MatchDecisionTest &Test : Tests)
+    EmitMatchDecisionSubject(Test);
+  const Expr *Subject =
+      Tests.front().IntegralTest->Comparison->getLHS()->IgnoreParenImpCasts();
+  QualType ElementType = Subject->getType().getUnqualifiedType();
+  Address Data = EmitLValue(Subject).getAddress();
+  llvm::Type *MemoryType = ConvertTypeForMem(ElementType);
+  unsigned Width = getContext().getIntWidth(ElementType);
+  SmallVector<llvm::Constant *, 8> Values;
+  for (const MatchDecisionTest &Test : Tests)
+    Values.push_back(llvm::ConstantInt::get(
+        MemoryType, Test.IntegralTest->Value.extOrTrunc(Width)));
+  auto *ArrayType = llvm::ArrayType::get(MemoryType, Values.size());
+  auto *Expected = new llvm::GlobalVariable(
+      CGM.getModule(), ArrayType, /*isConstant=*/true,
+      llvm::GlobalValue::PrivateLinkage,
+      llvm::ConstantArray::get(ArrayType, Values), ".match.values", nullptr,
+      llvm::GlobalVariable::NotThreadLocal,
+      getContext().getTargetAddressSpace(CGM.GetGlobalConstantAddressSpace()));
+  Expected->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+  Expected->setAlignment(
+      getContext().getTypeAlignInChars(ElementType).getAsAlign());
+
+  llvm::AttrBuilder Attributes(getLLVMContext());
+  Attributes.addAttribute(llvm::Attribute::NoUnwind);
+  Attributes.addAttribute(llvm::Attribute::WillReturn);
+  Attributes.addMemoryAttr(
+      llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::Ref));
+  QualType PointerType =
+      getContext().getPointerType(getContext().VoidTy.withConst());
+  llvm::Constant *ExpectedPointer =
+      CGM.performAddrSpaceCast(Expected, ConvertType(PointerType));
+  llvm::FunctionCallee MemCmp = CGM.CreateRuntimeFunction(
+      getContext().IntTy,
+      {PointerType, PointerType, getContext().getSizeType()}, "memcmp",
+      llvm::AttributeList::get(getLLVMContext(),
+                               llvm::AttributeList::FunctionIndex, Attributes));
+  uint64_t Bytes =
+      Tests.size() * getContext().getTypeSizeInChars(ElementType).getQuantity();
+  llvm::Value *Result =
+      EmitNounwindRuntimeCall(MemCmp,
+                              {Data.emitRawPointer(*this), ExpectedPointer,
+                               llvm::ConstantInt::get(SizeTy, Bytes)},
+                              "match.sequence");
+  return Builder.CreateICmpEQ(Result,
+                              llvm::ConstantInt::get(Result->getType(), 0));
+}
+
 void CodeGenFunction::EmitMatchSubjectPath(ArrayRef<MatchPathComponent> Path) {
   for (const MatchPathComponent &Part : Path)
     EmitMatchProjection(*Part.Projection);
@@ -3076,6 +3127,8 @@ void CodeGenFunction::EmitMatchDecisionTree(
       if (First.Kind == MatchDecisionTree::Node::NK_Test ||
           First.Kind == MatchDecisionTree::Node::NK_Switch)
         EmitMatchDecisionSubject(First.MatchTest);
+      else if (First.Kind == MatchDecisionTree::Node::NK_BulkEquality)
+        EmitMatchDecisionSubject(First.MatchBulkEquality.front());
       llvm::BasicBlock *Next = createBasicBlock("match.decision.next_case");
       {
         llvm::SaveAndRestore SavedNoMatch(NoMatch, Next);
@@ -3103,8 +3156,12 @@ void CodeGenFunction::EmitMatchDecisionTree(
       }
       return;
     }
-    case MatchDecisionTree::Node::NK_Test: {
-      llvm::Value *Condition = EmitMatchDecisionTest(Node.MatchTest);
+    case MatchDecisionTree::Node::NK_Test:
+    case MatchDecisionTree::Node::NK_BulkEquality: {
+      llvm::Value *Condition =
+          Node.Kind == MatchDecisionTree::Node::NK_Test
+              ? EmitMatchDecisionTest(Node.MatchTest)
+              : EmitMatchBulkEquality(Node.MatchBulkEquality);
       llvm::BasicBlock *Success = createBasicBlock("match.decision.success");
       llvm::BasicBlock *Failure = createBasicBlock("match.decision.failure");
       if (const auto *Constant = dyn_cast<llvm::ConstantInt>(Condition))

@@ -57,6 +57,7 @@ private:
   Expr *IntermediateExpr = nullptr;
   Expr *ProjectedExpr = nullptr;
   ValueSource ProjectedValueSource = ValueSource::Subject;
+  bool ContiguousRange = false;
 
 public:
   explicit MatchProjection(ProjectionKind Kind) : Kind(Kind) {}
@@ -66,6 +67,9 @@ public:
   void operator delete(void *, const ASTContext &, unsigned) noexcept {}
 
   ProjectionKind getKind() const { return Kind; }
+
+  bool isContiguousRange() const { return ContiguousRange; }
+  void setContiguousRange(bool Value) { ContiguousRange = Value; }
 
   VarDecl *getHoldingVar() const { return HoldingVar; }
   void setHoldingVar(VarDecl *D) { HoldingVar = D; }

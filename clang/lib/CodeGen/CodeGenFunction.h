@@ -5490,6 +5490,7 @@ public:
                               llvm::BasicBlock *, llvm::BasicBlock *)>
           EmitCandidate);
   llvm::Value *EmitMatchDecisionTest(const MatchDecisionTest &Test);
+  llvm::Value *EmitMatchBulkEquality(ArrayRef<MatchDecisionTest> Tests);
   void EmitMatchOperations(ArrayRef<MatchOperation> Operations,
                            const MatchPatternInstantiation *Instantiation,
                            llvm::BasicBlock *Success, llvm::BasicBlock *Failure,

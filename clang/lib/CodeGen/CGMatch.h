@@ -157,12 +157,14 @@ public:
       NK_GuardedCase,
       NK_Test,
       NK_Switch,
+      NK_BulkEquality,
       NK_BatchedCast
     } Kind;
 
     MatchDecisionCandidate MatchCandidate = {};
     MatchDecisionTest MatchTest = {};
     Switch MatchSwitch = {};
+    SmallVector<MatchDecisionTest, 4> MatchBulkEquality;
     BatchedCast MatchBatchedCast = {};
     std::unique_ptr<Node> Success;
     std::unique_ptr<Node> Failure;

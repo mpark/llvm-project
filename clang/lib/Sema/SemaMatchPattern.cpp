@@ -2583,6 +2583,8 @@ static MatchPatternCheckResult checkRangeDecompositionPattern(
   if (!Projection) {
     Projection = createMatchProjection(
         S, CheckingContext, Subject, {ProjectionOperation::RangeDecomposition});
+    Projection->setContiguousRange(satisfiesRangeConcept(
+        S, Ranges, "contiguous_range", Subject->getType(), Loc));
     VarDecl *Holding =
         BuildVarDecl(S, Loc, S.Context.getAutoRRefDeductType(), Subject);
     if (Holding->isInvalidDecl())

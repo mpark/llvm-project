@@ -358,8 +358,57 @@ static bool needsGuardBoundary(ArrayRef<MatchRow> AfterGuard,
   });
 }
 
+static QualType getBulkEqualityElementType(const MatchDecisionTest &Test,
+                                           const ASTContext &Context) {
+  if (Test.Kind != MatchDecisionTest::IntegralValue ||
+      Test.SubjectPath.size() < 2)
+    return {};
+  const MatchPathComponent &Element = Test.SubjectPath.back();
+  const MatchPathComponent &Range = Test.SubjectPath.end()[-2];
+  if ((Element.Kind != MatchPathComponent::RangeElement &&
+       Element.Kind != MatchPathComponent::RangeSuffixElement) ||
+      Range.Kind != MatchPathComponent::RangeDecomposition ||
+      !Range.Projection->isContiguousRange())
+    return {};
+  const Expr *Subject =
+      Test.IntegralTest->Comparison->getLHS()->IgnoreParenImpCasts();
+  if (Subject != Element.Projection->getProjectedExpr()->IgnoreParenImpCasts())
+    return {};
+  QualType Type = Subject->getType();
+  if (!Type->isIntegralOrEnumerationType() || Type.isVolatileQualified() ||
+      Type.getAddressSpace() != LangAS::Default ||
+      Context.getTypeSize(Type) != Context.getIntWidth(Type) ||
+      !Context.hasUniqueObjectRepresentations(Type))
+    return {};
+  unsigned Width = Context.getIntWidth(Type);
+  bool Unsigned = Type->isUnsignedIntegerOrEnumerationType();
+  llvm::APSInt Min = llvm::APSInt::getMinValue(Width, Unsigned);
+  llvm::APSInt Max = llvm::APSInt::getMaxValue(Width, Unsigned);
+  const llvm::APSInt &Value = Test.IntegralTest->Value;
+  if (llvm::APSInt::compareValues(Value, Min) < 0 ||
+      llvm::APSInt::compareValues(Value, Max) > 0)
+    return {};
+  return Type.getUnqualifiedType();
+}
+
+static bool hasConsecutiveRangeElement(const MatchDecisionTest &Previous,
+                                       const MatchDecisionTest &Next) {
+  if (Previous.SubjectPath.size() != Next.SubjectPath.size())
+    return false;
+  for (auto [L, R] : llvm::zip_equal(ArrayRef(Previous.SubjectPath).drop_back(),
+                                     ArrayRef(Next.SubjectPath).drop_back()))
+    if (L.Kind != R.Kind || L.Projection != R.Projection || L.Index != R.Index)
+      return false;
+  const MatchPathComponent &L = Previous.SubjectPath.back();
+  const MatchPathComponent &R = Next.SubjectPath.back();
+  return L.Kind == R.Kind &&
+         (L.Kind == MatchPathComponent::RangeElement ? R.Index == L.Index + 1
+                                                     : L.Index == R.Index + 1);
+}
+
 static std::unique_ptr<MatchDecisionTree::Node>
-buildDecisionTree(ArrayRef<MatchRow> Rows, const ASTContext &Context) {
+buildDecisionTree(ArrayRef<MatchRow> Rows, const ASTContext &Context,
+                  const MatchDecisionTest *FailureTest = nullptr) {
   using Node = MatchDecisionTree::Node;
   if (Rows.empty())
     return std::make_unique<Node>(Node::NK_Failure);
@@ -369,7 +418,7 @@ buildDecisionTree(ArrayRef<MatchRow> Rows, const ASTContext &Context) {
     for (MatchRow &Row : Normalized)
       while (hasLeadingBarrier(Row))
         Row.Columns.erase(Row.Columns.begin());
-    return buildDecisionTree(Normalized, Context);
+    return buildDecisionTree(Normalized, Context, FailureTest);
   }
 
   const MatchRow &First = Rows.front();
@@ -433,6 +482,41 @@ buildDecisionTree(ArrayRef<MatchRow> Rows, const ASTContext &Context) {
     return Result;
   }
 
+  // Once no other row tests these positions, they have one failure
+  // continuation and can be compared as a contiguous sequence.
+  // Keep the head of a same-subject failure chain for switch grouping.
+  if (SelectedFrequency == 1 && Selected == &First.Columns.front() &&
+      (!FailureTest ||
+       !hasSameTestSubject(Selected->MatchTest, *FailureTest, Context))) {
+    SmallVector<MatchDecisionTest, 4> Tests;
+    QualType ElementType;
+    for (const MatchOperation &Column : First.Columns) {
+      if (Column.Kind != MatchOperation::Test ||
+          !isReady(Column.MatchTest, First))
+        break;
+      QualType Type = getBulkEqualityElementType(Column.MatchTest, Context);
+      if (Type.isNull())
+        break;
+      if (Tests.empty())
+        ElementType = Type;
+      else if (!Context.hasSameType(Type, ElementType) ||
+               !hasConsecutiveRangeElement(Tests.back(), Column.MatchTest))
+        break;
+      Tests.push_back(Column.MatchTest);
+    }
+    if (Tests.size() > 1) {
+      SmallVector<MatchRow, 8> SuccessRows(Rows);
+      SuccessRows.front().Columns.erase(SuccessRows.front().Columns.begin(),
+                                        SuccessRows.front().Columns.begin() +
+                                            Tests.size());
+      auto Result = std::make_unique<Node>(Node::NK_BulkEquality);
+      Result->MatchBulkEquality = std::move(Tests);
+      Result->Success = buildDecisionTree(SuccessRows, Context);
+      Result->Failure = buildDecisionTree(Rows.drop_front(), Context);
+      return Result;
+    }
+  }
+
   auto Result = std::make_unique<Node>(Node::NK_Test);
   if (!Selected) {
     const MatchOperation *Column = &First.Columns.front();
@@ -469,7 +553,8 @@ buildDecisionTree(ArrayRef<MatchRow> Rows, const ASTContext &Context) {
   }
   Result->MatchTest = Selected->MatchTest;
   Result->Success = buildDecisionTree(SuccessRows, Context);
-  Result->Failure = buildDecisionTree(FailureRows, Context);
+  Result->Failure =
+      buildDecisionTree(FailureRows, Context, &Selected->MatchTest);
   return Result;
 }
 
