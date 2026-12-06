@@ -68,6 +68,8 @@ static bool hasSameTestSubject(const MatchDecisionTest &LHS,
     return Context.hasSameType(
         LHS.IntegralTest->Comparison->getLHS()->getType(),
         RHS.IntegralTest->Comparison->getLHS()->getType());
+  case MatchDecisionTest::MinimumLength:
+    return LHS.MinimumElements == RHS.MinimumElements;
   }
   llvm_unreachable("unknown match test kind");
 }
@@ -104,6 +106,7 @@ static bool hasSameConstructor(const MatchDecisionTest &LHS,
   case MatchDecisionTest::ClosedAlternative:
     return LHS.AlternativeIndex == RHS.AlternativeIndex;
   case MatchDecisionTest::OpenProjection:
+  case MatchDecisionTest::MinimumLength:
     return true;
   case MatchDecisionTest::IntegralValue:
     return llvm::APSInt::isSameValue(LHS.IntegralTest->Value,
@@ -178,15 +181,56 @@ static Rows expandPatternRows(MatchRow Row, const MatchPattern *Pattern,
   const MatchPatternInfo *Info = Instantiation->find(Pattern);
   const MatchProjection *Projection = Info ? Info->Projection : nullptr;
   if (const auto *Decomposition = dyn_cast<DecompositionPattern>(Pattern)) {
-    assert(Projection && Projection->getDecomposedDecl() &&
-           "expected decomposition projection");
-    addProjection(Row, Projection, Path);
+    bool IsRange =
+        Projection &&
+        Projection->getKind() == MatchProjection::RangeDecompositionProjection;
+    if (IsRange) {
+      if (!isa<CXXBoolLiteralExpr>(Info->Condition)) {
+        MatchDecisionTest &Test = Row.Columns.emplace_back().MatchTest;
+        Test.Candidate = Row.Candidate;
+        Test.Condition = Info->Condition;
+        Test.Projection = Projection;
+        Test.SubjectPath.append(Path.begin(), Path.end());
+        if (llvm::is_contained(Info->RangeElements, nullptr) &&
+            Stmt::getLikelihood(Row.Candidate.getAttributes()) ==
+                Stmt::LH_None) {
+          Test.Kind = MatchDecisionTest::MinimumLength;
+          Test.MinimumElements = Info->RangeElements.size() - 1;
+        } else if (const MatchIntegralPatternTest *Integral =
+                       getIntegralPatternTest(*Info, Row.Candidate)) {
+          Test.Kind = MatchDecisionTest::IntegralValue;
+          Test.IntegralTest = Integral;
+        }
+      }
+    } else {
+      assert(Projection && Projection->getDecomposedDecl() &&
+             "expected decomposition projection");
+      addProjection(Row, Projection, Path);
+    }
     Rows Result = singleRow(std::move(Row));
+    bool FromEnd = false;
     for (auto [I, Child] : llvm::enumerate(
              Instantiation->getDecompositionPatterns(Decomposition))) {
       SmallVector<MatchPathComponent, 4> ChildPath(Path);
-      ChildPath.push_back(
-          {MatchPathComponent::Decomposition, Projection, unsigned(I), {}});
+      if (IsRange) {
+        const MatchProjection *Element = Info->RangeElements[I];
+        if (!Element) {
+          FromEnd = true;
+          continue;
+        }
+        ChildPath.push_back(
+            {MatchPathComponent::RangeDecomposition, Projection, 0, {}});
+        ChildPath.push_back({FromEnd ? MatchPathComponent::RangeSuffixElement
+                                     : MatchPathComponent::RangeElement,
+                             Element,
+                             FromEnd
+                                 ? Decomposition->getNumPatterns() - unsigned(I)
+                                 : unsigned(I),
+                             {}});
+      } else {
+        ChildPath.push_back(
+            {MatchPathComponent::Decomposition, Projection, unsigned(I), {}});
+      }
       Rows Expanded;
       for (MatchRow &Current : Result)
         appendRows(Expanded,

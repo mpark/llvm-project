@@ -21730,18 +21730,37 @@ EvaluateMatchPattern(const MatchPattern *Pattern,
     const MatchPatternInfo *PatternInfo = Instantiation->find(P);
     assert(PatternInfo && PatternInfo->Projection &&
            "expected decomposition pattern state");
-    if (!EvaluateProjectionValue(PatternInfo->Projection, Info,
-                                 ProjectionCache))
-      return false;
+    const MatchProjection *Projection = PatternInfo->Projection;
+    bool IsRange =
+        Projection->getKind() == MatchProjection::RangeDecompositionProjection;
     Result = true;
-    for (const MatchPattern *C : Instantiation->getDecompositionPatterns(P)) {
-      if (!EvaluateMatchPattern(C, Instantiation, Result, Info, ProjectionCache,
-                                DeclarationScope)) {
+    if (IsRange) {
+      if (const auto *Constant =
+              dyn_cast<CXXBoolLiteralExpr>(PatternInfo->Condition))
+        return Result = Constant->getValue();
+      if (!EvaluateProjectionCondition(Projection, Info, ProjectionCache) ||
+          !EvaluateAsBooleanCondition(PatternInfo->Condition, Result, Info))
         return false;
+      if (!Result)
+        return true;
+    } else if (!EvaluateProjectionValue(Projection, Info, ProjectionCache)) {
+      return false;
+    }
+    for (auto [I, Child] :
+         llvm::enumerate(Instantiation->getDecompositionPatterns(P))) {
+      if (IsRange) {
+        const MatchProjection *Element = PatternInfo->RangeElements[I];
+        if (!Element || isa<WildcardPattern>(Child->IgnoreParens()))
+          continue;
+        if (!EvaluateProjectionValue(Projection, Info, ProjectionCache) ||
+            !EvaluateProjectionValue(Element, Info, ProjectionCache))
+          return false;
       }
-      if (!Result) {
+      if (!EvaluateMatchPattern(Child, Instantiation, Result, Info,
+                                ProjectionCache, DeclarationScope))
+        return false;
+      if (!Result)
         break;
-      }
     }
     return true;
   }

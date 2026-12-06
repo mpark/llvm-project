@@ -2067,6 +2067,11 @@ MatchProjection::ProjectionKind ProjectionKey::getProjectionKind() const {
     return MatchProjection::CastProjection;
   case ProjectionOperation::Decomposition:
     return MatchProjection::DecompositionProjection;
+  case ProjectionOperation::RangeDecomposition:
+    return MatchProjection::RangeDecompositionProjection;
+  case ProjectionOperation::RangeElement:
+  case ProjectionOperation::RangeSuffixElement:
+    return MatchProjection::RangeElementProjection;
   }
   llvm_unreachable("unknown projection operation");
 }
@@ -2471,6 +2476,228 @@ static bool isReusableDecompositionDeclaration(const VarDecl *Declaration) {
          Declaration->getType().getNonReferenceType().getQualifiers().empty();
 }
 
+static bool hasTupleLikeDecomposition(Sema &S, QualType Type,
+                                      SourceLocation Loc) {
+  Sema::SFINAETrap Trap(S, /*WithAccessChecking=*/true);
+  TemplateArgumentListInfo Args;
+  Args.addArgument(getTrivialTypeTemplateArgument(
+      S, Loc, Type.getNonReferenceType().getUnqualifiedType()));
+  LookupResult Value(S, S.PP.getIdentifierInfo("value"), Loc,
+                     Sema::LookupOrdinaryName);
+  return !lookupStdTypeTraitMember(S, Value, Loc, "tuple_size", Args, 0) &&
+         !Value.empty() && !Trap.hasErrorOccurred();
+}
+
+static bool satisfiesRangeConcept(Sema &S, NamespaceDecl *Ranges,
+                                  StringRef Name, QualType Type,
+                                  SourceLocation Loc) {
+  Sema::SFINAETrap Trap(S, /*WithAccessChecking=*/true);
+  LookupResult Result(S, S.PP.getIdentifierInfo(Name), Loc,
+                      Sema::LookupOrdinaryName);
+  if (!S.LookupQualifiedName(Result, Ranges))
+    return false;
+  auto *Concept = Result.getAsSingle<ConceptDecl>();
+  if (!Concept)
+    return false;
+  TemplateArgumentListInfo Args;
+  Args.addArgument(getTrivialTypeTemplateArgument(
+      S, Loc, S.Context.getLValueReferenceType(Type.getNonReferenceType())));
+  ExprResult Constraint = S.CheckConceptTemplateId(
+      CXXScopeSpec(), {}, DeclarationNameInfo(Concept->getDeclName(), Loc),
+      Concept, Concept, &Args);
+  return Constraint.isUsable() && !Trap.hasErrorOccurred() &&
+         cast<ConceptSpecializationExpr>(Constraint.get())->isSatisfied();
+}
+
+static NamespaceDecl *lookupRangeDecompositionProtocol(Sema &S, QualType Type,
+                                                       SourceLocation Loc) {
+  Type = Type.getNonReferenceType();
+  if (!Type->isRecordType() || hasTupleLikeDecomposition(S, Type, Loc))
+    return nullptr;
+  NamespaceDecl *Std = S.getStdNamespace();
+  if (!Std)
+    return nullptr;
+  Sema::SFINAETrap Trap(S, /*WithAccessChecking=*/true);
+  LookupResult Ranges(S, S.PP.getIdentifierInfo("ranges"), Loc,
+                      Sema::LookupOrdinaryName);
+  if (!S.LookupQualifiedName(Ranges, Std))
+    return nullptr;
+  auto *Namespace = Ranges.getAsSingle<NamespaceDecl>();
+  if (!Namespace)
+    return nullptr;
+
+  for (StringRef Name : {"random_access_range", "sized_range"})
+    if (!satisfiesRangeConcept(S, Namespace, Name, Type, Loc))
+      return nullptr;
+  return Namespace;
+}
+
+static ExprResult buildRangeDecompositionCall(Sema &S, NamespaceDecl *Ranges,
+                                              StringRef Name, Expr *Subject,
+                                              SourceLocation Loc) {
+  LookupResult Result(S, S.PP.getIdentifierInfo(Name), Loc,
+                      Sema::LookupOrdinaryName);
+  if (!S.LookupQualifiedName(Result, Ranges))
+    return ExprError();
+  ExprResult Callee = S.BuildDeclarationNameExpr(CXXScopeSpec(), Result, false);
+  if (Callee.isInvalid())
+    return ExprError();
+  return S.BuildCallExpr(nullptr, Callee.get(), Loc, Subject, Loc);
+}
+
+static Expr *rangeIndexLiteral(Sema &S, SourceLocation Loc, unsigned Index) {
+  QualType Type = S.Context.getSizeType();
+  return IntegerLiteral::Create(
+      S.Context, llvm::APInt(S.Context.getIntWidth(Type), Index), Type, Loc);
+}
+
+static QualType lookupRangeDifferenceType(Sema &S, NamespaceDecl *Ranges,
+                                          QualType Type, SourceLocation Loc) {
+  LookupResult Result(S, S.PP.getIdentifierInfo("range_difference_t"), Loc,
+                      Sema::LookupOrdinaryName);
+  if (!S.LookupQualifiedName(Result, Ranges))
+    return {};
+  auto *Alias = Result.getAsSingle<TypeAliasTemplateDecl>();
+  if (!Alias)
+    return {};
+  TemplateArgumentListInfo Args;
+  Args.addArgument(getTrivialTypeTemplateArgument(
+      S, Loc, S.Context.getLValueReferenceType(Type.getNonReferenceType())));
+  return S.CheckTemplateIdType(ElaboratedTypeKeyword::None, TemplateName(Alias),
+                               Loc, Args, nullptr, false);
+}
+
+static MatchPatternCheckResult checkRangeDecompositionPattern(
+    Sema &S, NamespaceDecl *Ranges, Expr *Subject,
+    DecompositionPattern *Pattern, MatchPattern *Pack,
+    Sema::MatchPatternState &State,
+    Sema::MatchPatternCheckingContext *CheckingContext) {
+  SourceLocation Loc = Pattern->getBeginLoc();
+  if (Pack && !isa<WildcardPattern>(Pack->IgnoreParens())) {
+    S.Diag(Pack->getBeginLoc(),
+           diag::err_decomp_pattern_range_declaration_pack);
+    return MatchPatternCheckResult::Error;
+  }
+  MatchProjection *Projection = findMatchProjection(
+      CheckingContext, Subject, {ProjectionOperation::RangeDecomposition});
+  if (!Projection) {
+    Projection = createMatchProjection(
+        S, CheckingContext, Subject, {ProjectionOperation::RangeDecomposition});
+    VarDecl *Holding =
+        BuildVarDecl(S, Loc, S.Context.getAutoRRefDeductType(), Subject);
+    if (Holding->isInvalidDecl())
+      return MatchPatternCheckResult::Error;
+    Projection->setHoldingVar(Holding);
+    Expr *HoldingRef = S.BuildDeclRefExpr(
+        Holding, Holding->getType().getNonReferenceType(), VK_LValue, Loc);
+    ExprResult Size =
+        buildRangeDecompositionCall(S, Ranges, "size", HoldingRef, Loc);
+    if (Size.isInvalid())
+      return MatchPatternCheckResult::Error;
+    VarDecl *SizeVar =
+        BuildVarDecl(S, Loc, S.Context.getAutoDeductType(), Size.get());
+    if (SizeVar->isInvalidDecl())
+      return MatchPatternCheckResult::Error;
+    Projection->setIntermediateVar(SizeVar);
+    Projection->setIntermediateExpr(
+        S.BuildDeclRefExpr(SizeVar, SizeVar->getType(), VK_LValue, Loc));
+    ExprResult Begin =
+        buildRangeDecompositionCall(S, Ranges, "begin", HoldingRef, Loc);
+    if (Begin.isInvalid() ||
+        buildMatchProjectionValue(S, Projection, Loc, Begin.get(), VK_LValue,
+                                  MatchProjection::ValueSource::Intermediate,
+                                  S.Context.getAutoDeductType())
+            .isInvalid())
+      return MatchPatternCheckResult::Error;
+  }
+  State.get(Pattern).Projection = Projection;
+  unsigned FixedPatterns = Pattern->getNumPatterns() - (Pack != nullptr);
+  if (Pack && FixedPatterns == 0) {
+    State.get(Pattern).Condition =
+        new (S.Context) CXXBoolLiteralExpr(true, S.Context.BoolTy, Loc);
+  } else {
+    ExprResult Condition =
+        S.BuildBinOp(S.getCurScope(), Loc, Pack ? BO_GE : BO_EQ,
+                     Projection->getIntermediateExpr(),
+                     rangeIndexLiteral(S, Loc, FixedPatterns));
+    if (Condition.isInvalid())
+      return MatchPatternCheckResult::Error;
+    State.get(Pattern).Condition = Condition.get();
+    if (!Pack)
+      if (auto *Comparison = dyn_cast<BinaryOperator>(Condition.get())) {
+        auto *Test = new (S.Context) MatchIntegralPatternTest{
+            Comparison,
+            llvm::APSInt(
+                llvm::APInt(
+                    S.Context.getIntWidth(Comparison->getLHS()->getType()),
+                    FixedPatterns),
+                Comparison->getLHS()->getType()->isUnsignedIntegerType())};
+        S.Context.addDestruction(Test);
+        State.get(Pattern).IntegralTest = Test;
+      }
+  }
+
+  QualType DifferenceType =
+      lookupRangeDifferenceType(S, Ranges, Subject->getType(), Loc);
+  if (DifferenceType.isNull())
+    return MatchPatternCheckResult::Error;
+  SmallVector<MatchProjection *, 8> Elements;
+  bool FromEnd = false;
+  for (auto [I, Child] : llvm::enumerate(Pattern->patterns())) {
+    if (Child == Pack) {
+      FromEnd = true;
+      Elements.push_back(nullptr);
+      continue;
+    }
+    unsigned Index = FromEnd ? Pattern->getNumPatterns() - I : I;
+    ProjectionKey Key{FromEnd ? ProjectionOperation::RangeSuffixElement
+                              : ProjectionOperation::RangeElement,
+                      {},
+                      Index};
+    MatchProjection *Element =
+        findMatchProjection(CheckingContext, Subject, Key);
+    if (!Element) {
+      Element = createMatchProjection(S, CheckingContext, Subject, Key);
+      ExprResult Offset = rangeIndexLiteral(S, Loc, Index);
+      if (FromEnd)
+        Offset = S.BuildBinOp(S.getCurScope(), Loc, BO_Sub,
+                              Projection->getIntermediateExpr(), Offset.get());
+      if (Offset.isInvalid())
+        return MatchPatternCheckResult::Error;
+      Offset = S.BuildCXXNamedCast(
+          Loc, tok::kw_static_cast,
+          S.Context.getTrivialTypeSourceInfo(DifferenceType, Loc), Offset.get(),
+          SourceRange(Loc), SourceRange(Loc));
+      if (Offset.isInvalid())
+        return MatchPatternCheckResult::Error;
+      ExprResult Position =
+          S.BuildBinOp(S.getCurScope(), Loc, BO_Add,
+                       Projection->getProjectedExpr(), Offset.get());
+      if (Position.isInvalid())
+        return MatchPatternCheckResult::Error;
+      ExprResult Value =
+          S.BuildUnaryOp(S.getCurScope(), Loc, UO_Deref, Position.get());
+      if (Value.isInvalid() ||
+          buildMatchProjectionValue(S, Element, Loc, Value.get(),
+                                    Value.get()->isLValue() ? VK_LValue
+                                                            : VK_XValue)
+              .isInvalid())
+        return MatchPatternCheckResult::Error;
+    }
+    Elements.push_back(Element);
+    auto Result = checkDecompositionSubpattern(
+        S, Element->getProjectedExpr(), Child, State, CheckingContext,
+        /*InstantiateDeclarationPatterns=*/false);
+    if (Result != MatchPatternCheckResult::Checked)
+      return Result;
+    if (CheckingContext)
+      appendProjectionPath(Child, CheckingContext->CurrentProjectionPath,
+                           State);
+  }
+  State.get(Pattern).RangeElements = ArrayRef(Elements).copy(S.Context);
+  return MatchPatternCheckResult::Checked;
+}
+
 enum class CastProjectionResult { NotApplicable, Success, Error };
 
 static bool isDynamicCastDeclaration(Sema &S, SourceLocation Loc,
@@ -2867,6 +3094,9 @@ class MatchCandidatePlanner {
   }
 
   bool canMatchDecomposition(DecompositionPattern *Pattern, Expr *Subject) {
+    if (lookupRangeDecompositionProtocol(S, Subject->getType(),
+                                         Pattern->getBeginLoc()))
+      return true;
     Sema::SFINAETrap Trap(S, /*WithAccessChecking=*/true);
     UnsignedOrNone ElementCount = S.GetDecompositionElementCount(
         Subject->getType().getNonReferenceType(), Pattern->getBeginLoc());
@@ -3744,6 +3974,11 @@ Sema::MatchPatternCheckResult Sema::CheckCompleteMatchPatternImpl(
       }
       return MatchPatternCheckResult::Checked;
     }
+
+    if (NamespaceDecl *Ranges = lookupRangeDecompositionProtocol(
+            *this, Subject->getType(), P->getBeginLoc()))
+      return checkRangeDecompositionPattern(*this, Ranges, Subject, P, Pack,
+                                            State, CheckingContext);
 
     unsigned Arity = P->getNumPatterns();
     ArrayRef<MatchPattern *> Patterns = P->patterns();

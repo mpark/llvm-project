@@ -152,15 +152,18 @@ struct GuardInit {
 // CHECK-NEXT:    [[MATCH_SELECT_RESULT:%.*]] = alloca i32, align 4
 // CHECK-NEXT:    [[COPY:%.*]] = alloca i32, align 4
 // CHECK-NEXT:    [[INIT:%.*]] = alloca [[STRUCT_GUARDINIT:%.*]], align 1
+// CHECK-NEXT:    [[CLEANUP_COND:%.*]] = alloca i1, align 1
 // CHECK-NEXT:    [[CLEANUP_DEST_SLOT:%.*]] = alloca i32, align 4
 // CHECK-NEXT:    store i32 [[VALUE]], ptr [[VALUE_ADDR]], align 4
 // CHECK-NEXT:    store ptr [[VALUE_ADDR]], ptr [[TMP0]], align 8
+// CHECK-NEXT:    store i1 false, ptr [[CLEANUP_COND]], align 1
 // CHECK-NEXT:    br label %[[MATCH_SELECT_INIT:.*]]
 // CHECK:       [[MATCH_SELECT_INIT]]:
 // CHECK-NEXT:    [[TMP1:%.*]] = load ptr, ptr [[TMP0]], align 8, !nonnull [[META1]], !align [[META2:![0-9]+]]
 // CHECK-NEXT:    [[TMP2:%.*]] = load i32, ptr [[TMP1]], align 4
 // CHECK-NEXT:    store i32 [[TMP2]], ptr [[COPY]], align 4
 // CHECK-NEXT:    call void @_ZN9GuardInitC1Ev(ptr noundef nonnull align 1 dereferenceable(1) [[INIT]])
+// CHECK-NEXT:    store i1 true, ptr [[CLEANUP_COND]], align 1
 // CHECK-NEXT:    [[CALL:%.*]] = call noundef zeroext i1 @_ZNK9GuardInit6acceptEv(ptr noundef nonnull align 1 dereferenceable(1) [[INIT]])
 // CHECK-NEXT:    br i1 [[CALL]], label %[[MATCH_SELECT_ACTION:.*]], label %[[MATCH_SELECT_GUARD_FAILED:.*]]
 // CHECK:       [[MATCH_SELECT_ACTION]]:
@@ -172,7 +175,12 @@ struct GuardInit {
 // CHECK-NEXT:    store i32 3, ptr [[CLEANUP_DEST_SLOT]], align 4
 // CHECK-NEXT:    br label %[[CLEANUP]]
 // CHECK:       [[CLEANUP]]:
+// CHECK-NEXT:    [[CLEANUP_IS_ACTIVE:%.*]] = load i1, ptr [[CLEANUP_COND]], align 1
+// CHECK-NEXT:    br i1 [[CLEANUP_IS_ACTIVE]], label %[[CLEANUP_ACTION:.*]], label %[[CLEANUP_DONE:.*]]
+// CHECK:       [[CLEANUP_ACTION]]:
 // CHECK-NEXT:    call void @_ZN9GuardInitD1Ev(ptr noundef nonnull align 1 dereferenceable(1) [[INIT]]) #[[ATTR5:[0-9]+]]
+// CHECK-NEXT:    br label %[[CLEANUP_DONE]]
+// CHECK:       [[CLEANUP_DONE]]:
 // CHECK-NEXT:    [[CLEANUP_DEST:%.*]] = load i32, ptr [[CLEANUP_DEST_SLOT]], align 4
 // CHECK-NEXT:    switch i32 [[CLEANUP_DEST]], label %[[UNREACHABLE:.*]] [
 // CHECK-NEXT:      i32 2, label %[[MATCH_SELECT_END:.*]]

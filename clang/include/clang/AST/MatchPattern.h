@@ -41,6 +41,8 @@ public:
     AlternativeProjection,
     CastProjection,
     DecompositionProjection,
+    RangeDecompositionProjection,
+    RangeElementProjection,
   };
   enum class ValueSource { Subject, Intermediate };
 
@@ -52,6 +54,7 @@ private:
   VarDecl *ProjectedVar = nullptr;
   DecompositionDecl *DecomposedDecl = nullptr;
   Expr *ConditionExpr = nullptr;
+  Expr *IntermediateExpr = nullptr;
   Expr *ProjectedExpr = nullptr;
   ValueSource ProjectedValueSource = ValueSource::Subject;
 
@@ -81,6 +84,9 @@ public:
 
   Expr *getConditionExpr() const { return ConditionExpr; }
   void setConditionExpr(Expr *E) { ConditionExpr = E; }
+
+  Expr *getIntermediateExpr() const { return IntermediateExpr; }
+  void setIntermediateExpr(Expr *E) { IntermediateExpr = E; }
 
   Expr *getProjectedExpr() const { return ProjectedExpr; }
   ValueSource getValueSource() const { return ProjectedValueSource; }
@@ -672,6 +678,7 @@ struct MatchPatternInfo {
   ArrayRef<unsigned> SelectedAlternatives;
   ArrayRef<unsigned char> ViableOrAlternatives;
   ArrayRef<MatchPattern *> ExpandedPatterns;
+  ArrayRef<MatchProjection *> RangeElements;
   QualType OpenAlternativeType;
   bool IsOpenAlternative = false;
   bool IsOpenAlternativeInitialization = false;

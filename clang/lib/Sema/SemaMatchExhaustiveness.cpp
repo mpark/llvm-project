@@ -50,6 +50,7 @@ struct CtorKey {
     Enum,
     EnumRest,
     Product,
+    Sequence,
     Alternative,
     AlternativeRest,
     OpenAlternative,
@@ -119,6 +120,13 @@ struct CtorKey {
     return C;
   }
 
+  static CtorKey sequenceCtor(unsigned Arity,
+                              ArrayRef<QualType> FieldTypes = {}) {
+    CtorKey C = productCtor(Arity, FieldTypes);
+    C.K = Sequence;
+    return C;
+  }
+
   static CtorKey
   alternativeCtor(const MatchAlternativeDomain *Domain, unsigned Index,
                   const MatchAlternativeProjectionInfo *Info = nullptr) {
@@ -184,6 +192,7 @@ struct CtorKey {
     case EnumRest:
       return true;
     case Product:
+    case Sequence:
       return Arity == Other.Arity;
     case Alternative:
       return AlternativeOwnerType.getCanonicalType() ==
@@ -215,11 +224,12 @@ struct CoveragePattern {
     SourceLocation Loc;
   };
 
-  enum Kind { Wild, Ctor, Range, Opaque } K = Opaque;
+  enum Kind { Wild, Ctor, Range, Sequence, Opaque } K = Opaque;
   CtorKey C = CtorKey::productCtor(0);
   const MatchIntegralRangeTest *Interval = nullptr;
   SmallVector<std::shared_ptr<CoveragePattern>, 4> Fields;
   SmallVector<QualType, 4> FieldTypes;
+  unsigned SequencePrefix = 0;
   SourceLocation Loc;
   SmallVector<OrAlternative, 2> OrAlternatives;
 
@@ -465,7 +475,11 @@ CoveragePatterns makePatterns(Sema &S, MatchPattern *Pattern,
       if (RHS.K == CoveragePattern::Wild)
         return {LHS};
       if (LHS.K == CoveragePattern::Opaque ||
-          RHS.K == CoveragePattern::Opaque) {
+          RHS.K == CoveragePattern::Opaque ||
+          ((LHS.K == CoveragePattern::Sequence ||
+            RHS.K == CoveragePattern::Sequence) &&
+           (LHS.K != RHS.K || LHS.C.Arity != RHS.C.Arity ||
+            LHS.SequencePrefix != RHS.SequencePrefix))) {
         CoveragePattern Result =
             CoveragePattern::opaque(LHS.Loc.isValid() ? LHS.Loc : RHS.Loc);
         llvm::append_range(Result.OrAlternatives, LHS.OrAlternatives);
@@ -534,7 +548,7 @@ CoveragePatterns makePatterns(Sema &S, MatchPattern *Pattern,
         Results = std::move(Expanded);
       }
       for (CoveragePattern &Result : Results)
-        if (Result.C.K == CtorKey::Product)
+        if (Result.C.K == CtorKey::Product || Result.C.K == CtorKey::Sequence)
           Result.C.FieldTypes = Result.FieldTypes;
       return Results;
     };
@@ -574,17 +588,31 @@ CoveragePatterns makePatterns(Sema &S, MatchPattern *Pattern,
     auto *P = static_cast<DecompositionPattern *>(Pattern);
     ArrayRef<MatchPattern *> Patterns =
         Instantiation->getDecompositionPatterns(P);
-    CoveragePattern Initial = CoveragePattern::ctor(
-        CtorKey::productCtor(Patterns.size()), P->getBeginLoc());
-    CoveragePatterns Results = {std::move(Initial)};
     const MatchPatternInfo *Info = Instantiation->find(P);
+    bool IsRange = Info && Info->Projection &&
+                   Info->Projection->getKind() ==
+                       MatchProjection::RangeDecompositionProjection;
+    bool HasRest = IsRange && llvm::is_contained(Info->RangeElements, nullptr);
+    CoveragePattern Initial = CoveragePattern::ctor(
+        IsRange ? CtorKey::sequenceCtor(Patterns.size() - HasRest)
+                : CtorKey::productCtor(Patterns.size()),
+        P->getBeginLoc());
+    if (HasRest) {
+      Initial.K = CoveragePattern::Sequence;
+      Initial.SequencePrefix = llvm::find(Info->RangeElements, nullptr) -
+                               Info->RangeElements.begin();
+    }
+    CoveragePatterns Results = {std::move(Initial)};
     DecompositionDecl *DD = Info && Info->Projection
                                 ? Info->Projection->getDecomposedDecl()
                                 : nullptr;
-    unsigned I = 0;
-    for (MatchPattern *Child : Patterns) {
+    for (auto [I, Child] : llvm::enumerate(Patterns)) {
+      if (IsRange && !Info->RangeElements[I])
+        continue;
       QualType FieldType = S.Context.DependentTy;
-      if (DD && I < DD->bindings().size())
+      if (IsRange)
+        FieldType = Info->RangeElements[I]->getProjectedExpr()->getType();
+      else if (DD && I < DD->bindings().size())
         FieldType = DD->bindings()[I]->getBinding()->getType();
       CoveragePatterns Children =
           makePatterns(S, Child, Instantiation, FieldType);
@@ -600,7 +628,6 @@ CoveragePatterns makePatterns(Sema &S, MatchPattern *Pattern,
         }
       }
       Results = std::move(Expanded);
-      ++I;
     }
     for (CoveragePattern &Result : Results)
       Result.C.FieldTypes = Result.FieldTypes;
@@ -816,6 +843,28 @@ void appendCtorFields(const CoveragePattern &P, const CtorKey &C,
       }
     }
     return;
+  case CtorKey::Sequence: {
+    unsigned Suffix = P.Fields.size() - P.SequencePrefix;
+    for (unsigned I = 0; I < C.Arity; ++I) {
+      std::optional<unsigned> Field;
+      if (P.K == CoveragePattern::Ctor && P.C == C)
+        Field = I;
+      else if (P.K == CoveragePattern::Sequence) {
+        if (I < P.SequencePrefix)
+          Field = I;
+        else if (I >= C.Arity - Suffix)
+          Field = P.SequencePrefix + I - (C.Arity - Suffix);
+      }
+      if (Field && *Field < P.Fields.size()) {
+        OutPatterns.push_back(*P.Fields[*Field]);
+        OutTypes.push_back(P.FieldTypes[*Field]);
+      } else {
+        OutPatterns.push_back(CoveragePattern::wild(P.Loc));
+        OutTypes.push_back(C.FieldTypes.front());
+      }
+    }
+    return;
+  }
   case CtorKey::Alternative:
     if (!C.AlternativeDomain->States[C.AlternativeIndex].isProjectable())
       return;
@@ -865,6 +914,11 @@ bool specializePattern(const CoveragePattern &P, const CtorKey &C,
     auto Value = integralConstructorValue(C);
     return Value && P.Interval->contains(*Value);
   }
+  case CoveragePattern::Sequence:
+    if (C.K != CtorKey::Sequence || C.Arity < P.C.Arity)
+      return false;
+    appendCtorFields(P, C, OutPatterns, OutTypes);
+    return true;
   }
   llvm_unreachable("unhandled coverage pattern kind");
 }
@@ -1084,6 +1138,41 @@ constructorsForType(Sema &S, QualType Type, ArrayRef<PatternRow> Matrix,
     return Ctors;
   }
 
+  bool HasSequence = false;
+  unsigned MaxPrefix = 0, MaxSuffix = 0;
+  QualType ElementType = S.Context.DependentTy;
+  SmallVector<unsigned, 4> Lengths;
+  auto AddSequence = [&](const CoveragePattern &P) {
+    if ((P.K != CoveragePattern::Ctor && P.K != CoveragePattern::Sequence) ||
+        P.C.K != CtorKey::Sequence)
+      return;
+    HasSequence = true;
+    if (!P.FieldTypes.empty())
+      ElementType = P.FieldTypes.front();
+    if (P.K == CoveragePattern::Sequence) {
+      MaxPrefix = std::max(MaxPrefix, P.SequencePrefix);
+      MaxSuffix = std::max(MaxSuffix, P.C.Arity - P.SequencePrefix);
+    } else {
+      Lengths.push_back(P.C.Arity);
+      Lengths.push_back(P.C.Arity + 1);
+    }
+  };
+  AddSequence(Candidate);
+  for (const PatternRow &Row : Matrix)
+    if (!Row.empty())
+      AddSequence(Row.front());
+  if (HasSequence) {
+    // Prefix and suffix positions can overlap only at these short lengths.
+    // Above them, fixed lengths and the intervals between them suffice.
+    for (unsigned I = 0; I <= MaxPrefix + MaxSuffix + 1; ++I)
+      Lengths.push_back(I);
+    llvm::sort(Lengths);
+    Lengths.erase(std::unique(Lengths.begin(), Lengths.end()), Lengths.end());
+    for (unsigned Length : Lengths)
+      Ctors.push_back(CtorKey::sequenceCtor(Length, {ElementType}));
+    return Ctors;
+  }
+
   auto AddProduct = [&](const CoveragePattern &P) -> bool {
     if (P.K != CoveragePattern::Ctor || P.C.K != CtorKey::Product)
       return false;
@@ -1294,6 +1383,7 @@ std::string printCtor(const CtorKey &C) {
   case CtorKey::EnumRest:
     return "_";
   case CtorKey::Product:
+  case CtorKey::Sequence:
     return "_";
   case CtorKey::Alternative:
   case CtorKey::OpenAlternative:
@@ -1383,7 +1473,7 @@ std::string printWitnessPattern(ASTContext &Context, ArrayRef<CtorKey> Witness,
     return "_";
   if (C.K == CtorKey::OpenAlternativeEmpty)
     return "{}";
-  if (C.K != CtorKey::Product)
+  if (C.K != CtorKey::Product && C.K != CtorKey::Sequence)
     return printCtor(C);
 
   std::string Result = "[";

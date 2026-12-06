@@ -681,6 +681,8 @@ def err_decomp_pattern_pack_too_small : Error<
   "at least %2">;
 def err_decomp_pattern_concrete_declaration_pack : Error<
   "arity-inferred declaration pattern pack requires a placeholder type">;
+def err_decomp_pattern_range_declaration_pack : Error<
+  "declaration pattern pack requires a subject with a statically known number of elements">;
 def err_decomp_pattern_unbindable_type : Error<
   "cannot decompose type %0 in pattern">;
 def err_decomp_decl_unbindable_type : Error<

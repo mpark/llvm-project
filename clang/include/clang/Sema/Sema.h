@@ -11624,6 +11624,9 @@ public:
       OpenInit,
       DynamicCast,
       Decomposition,
+      RangeDecomposition,
+      RangeElement,
+      RangeSuffixElement,
     };
 
     struct Key {

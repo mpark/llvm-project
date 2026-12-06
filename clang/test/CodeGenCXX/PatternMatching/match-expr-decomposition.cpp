@@ -9,6 +9,8 @@
 // CHECK-NEXT:    [[MATCH_SELECT_RESULT:%.*]] = alloca i32, align 4
 // CHECK-NEXT:    [[TMP1:%.*]] = alloca ptr, align 8
 // CHECK-NEXT:    [[X:%.*]] = alloca ptr, align 8
+// CHECK-NEXT:    [[COND_CLEANUP_SAVE:%.*]] = alloca ptr, align 8
+// CHECK-NEXT:    [[CLEANUP_COND:%.*]] = alloca i1, align 1
 // CHECK-NEXT:    store ptr [[XS]], ptr [[XS_ADDR]], align 8
 // CHECK-NEXT:    [[TMP2:%.*]] = load ptr, ptr [[XS_ADDR]], align 8, !nonnull [[META1:![0-9]+]], !align [[META2:![0-9]+]]
 // CHECK-NEXT:    store ptr [[TMP2]], ptr [[TMP0]], align 8
@@ -18,6 +20,7 @@
 // CHECK-NEXT:    [[ARRAYIDX:%.*]] = getelementptr inbounds [2 x i32], ptr [[TMP4]], i64 0, i64 1
 // CHECK-NEXT:    [[TMP5:%.*]] = load i32, ptr [[ARRAYIDX]], align 4
 // CHECK-NEXT:    [[CMP:%.*]] = icmp eq i32 [[TMP5]], 0
+// CHECK-NEXT:    store i1 false, ptr [[CLEANUP_COND]], align 1
 // CHECK-NEXT:    br i1 [[CMP]], label %[[MATCH_DECISION_SUCCESS:.*]], label %[[MATCH_DECISION_FAILURE:.*]]
 // CHECK:       [[MATCH_DECISION_SUCCESS]]:
 // CHECK-NEXT:    br label %[[MATCH_SELECT_INIT:.*]]
@@ -35,14 +38,16 @@
 // CHECK:       [[MATCH_DECISION_FAILURE]]:
 // CHECK-NEXT:    br label %[[MATCH_SELECT_SHARED_ACTION:.*]]
 // CHECK:       [[MATCH_SELECT_SHARED_ACTION]]:
-// CHECK-NEXT:    [[EXCEPTION:%.*]] = call ptr @__cxa_allocate_exception(i64 4) #[[ATTR2:[0-9]+]]
+// CHECK-NEXT:    [[EXCEPTION:%.*]] = call ptr @__cxa_allocate_exception(i64 4) #[[ATTR3:[0-9]+]]
+// CHECK-NEXT:    store ptr [[EXCEPTION]], ptr [[COND_CLEANUP_SAVE]], align 8
+// CHECK-NEXT:    store i1 true, ptr [[CLEANUP_COND]], align 1
 // CHECK-NEXT:    store i32 0, ptr [[EXCEPTION]], align 16
-// CHECK-NEXT:    call void @__cxa_throw(ptr [[EXCEPTION]], ptr @_ZTIi, ptr null) #[[ATTR3:[0-9]+]]
+// CHECK-NEXT:    call void @__cxa_throw(ptr [[EXCEPTION]], ptr @_ZTIi, ptr null) #[[ATTR4:[0-9]+]]
 // CHECK-NEXT:    unreachable
 // CHECK:       [[THROW_CONT:.*:]]
 // CHECK-NEXT:    br label %[[MATCH_SELECT_END]]
 // CHECK:       [[MATCH_SELECT_NO_MATCH:.*:]]
-// CHECK-NEXT:    call void @_ZSt9terminatev() #[[ATTR3]]
+// CHECK-NEXT:    call void @_ZSt9terminatev() #[[ATTR4]]
 // CHECK-NEXT:    unreachable
 // CHECK:       [[MATCH_SELECT_END]]:
 // CHECK-NEXT:    [[TMP9:%.*]] = load i32, ptr [[MATCH_SELECT_RESULT]], align 4
@@ -108,6 +113,8 @@ namespace std {
 // CHECK-NEXT:    [[__NESTED_STRUCTURED_BINDING_8020:%.*]] = alloca ptr, align 8
 // CHECK-NEXT:    [[__NESTED_STRUCTURED_BINDING_8023:%.*]] = alloca ptr, align 8
 // CHECK-NEXT:    [[Y:%.*]] = alloca ptr, align 8
+// CHECK-NEXT:    [[COND_CLEANUP_SAVE:%.*]] = alloca ptr, align 8
+// CHECK-NEXT:    [[CLEANUP_COND:%.*]] = alloca i1, align 1
 // CHECK-NEXT:    store ptr [[TUP]], ptr [[TUP_ADDR]], align 8
 // CHECK-NEXT:    [[TMP2:%.*]] = load ptr, ptr [[TUP_ADDR]], align 8, !nonnull [[META1]], !align [[META2]]
 // CHECK-NEXT:    store ptr [[TMP2]], ptr [[TMP0]], align 8
@@ -122,6 +129,7 @@ namespace std {
 // CHECK-NEXT:    [[TMP6:%.*]] = load ptr, ptr [[__NESTED_STRUCTURED_BINDING_8020]], align 8, !nonnull [[META1]], !align [[META2]]
 // CHECK-NEXT:    [[TMP7:%.*]] = load i32, ptr [[TMP6]], align 4
 // CHECK-NEXT:    [[CMP:%.*]] = icmp eq i32 [[TMP7]], 0
+// CHECK-NEXT:    store i1 false, ptr [[CLEANUP_COND]], align 1
 // CHECK-NEXT:    br i1 [[CMP]], label %[[MATCH_DECISION_SUCCESS:.*]], label %[[MATCH_DECISION_FAILURE:.*]]
 // CHECK:       [[MATCH_DECISION_SUCCESS]]:
 // CHECK-NEXT:    br label %[[MATCH_SELECT_INIT:.*]]
@@ -138,14 +146,16 @@ namespace std {
 // CHECK:       [[MATCH_DECISION_FAILURE]]:
 // CHECK-NEXT:    br label %[[MATCH_SELECT_SHARED_ACTION:.*]]
 // CHECK:       [[MATCH_SELECT_SHARED_ACTION]]:
-// CHECK-NEXT:    [[EXCEPTION:%.*]] = call ptr @__cxa_allocate_exception(i64 4) #[[ATTR2]]
+// CHECK-NEXT:    [[EXCEPTION:%.*]] = call ptr @__cxa_allocate_exception(i64 4) #[[ATTR3]]
+// CHECK-NEXT:    store ptr [[EXCEPTION]], ptr [[COND_CLEANUP_SAVE]], align 8
+// CHECK-NEXT:    store i1 true, ptr [[CLEANUP_COND]], align 1
 // CHECK-NEXT:    store i32 0, ptr [[EXCEPTION]], align 16
-// CHECK-NEXT:    call void @__cxa_throw(ptr [[EXCEPTION]], ptr @_ZTIi, ptr null) #[[ATTR3]]
+// CHECK-NEXT:    call void @__cxa_throw(ptr [[EXCEPTION]], ptr @_ZTIi, ptr null) #[[ATTR4]]
 // CHECK-NEXT:    unreachable
 // CHECK:       [[THROW_CONT:.*:]]
 // CHECK-NEXT:    br label %[[MATCH_SELECT_END]]
 // CHECK:       [[MATCH_SELECT_NO_MATCH:.*:]]
-// CHECK-NEXT:    call void @_ZSt9terminatev() #[[ATTR3]]
+// CHECK-NEXT:    call void @_ZSt9terminatev() #[[ATTR4]]
 // CHECK-NEXT:    unreachable
 // CHECK:       [[MATCH_SELECT_END]]:
 // CHECK-NEXT:    [[TMP11:%.*]] = load i32, ptr [[MATCH_SELECT_RESULT]], align 4
@@ -208,7 +218,7 @@ int tuple_default_argument(int value = match (Pair{20, 22}) {
 // CHECK-NEXT:    store i32 [[ADD]], ptr [[MATCH_SELECT_RESULT]], align 4
 // CHECK-NEXT:    br label %[[MATCH_SELECT_END:.*]]
 // CHECK:       [[MATCH_SELECT_NO_MATCH:.*:]]
-// CHECK-NEXT:    call void @_ZSt9terminatev() #[[ATTR3]]
+// CHECK-NEXT:    call void @_ZSt9terminatev() #[[ATTR4]]
 // CHECK-NEXT:    unreachable
 // CHECK:       [[MATCH_SELECT_END]]:
 // CHECK-NEXT:    [[TMP6:%.*]] = load i32, ptr [[MATCH_SELECT_RESULT]], align 4

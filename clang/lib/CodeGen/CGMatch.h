@@ -67,6 +67,9 @@ public:
 struct MatchPathComponent {
   enum ComponentKind {
     Decomposition,
+    RangeDecomposition,
+    RangeElement,
+    RangeSuffixElement,
     ClosedAlternative,
     OpenAlternative,
     Cast
@@ -83,6 +86,7 @@ struct MatchDecisionTest {
     ClosedAlternative,
     OpenProjection,
     IntegralValue,
+    MinimumLength,
     Constant
   } Kind = Residual;
 
@@ -91,6 +95,7 @@ struct MatchDecisionTest {
   const MatchProjection *Projection = nullptr;
   const MatchIntegralPatternTest *IntegralTest = nullptr;
   unsigned AlternativeIndex = 0;
+  unsigned MinimumElements = 0;
   QualType ProjectionType;
   bool ConstantValue = false;
   SmallVector<MatchPathComponent, 2> SubjectPath;

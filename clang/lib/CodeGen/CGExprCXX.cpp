@@ -2735,6 +2735,20 @@ void CodeGenFunction::EmitSelectedMatchPatternProjections(
     const MatchPatternInstantiation *Instantiation) {
   const MatchPatternInfo *Info = Instantiation->find(Pattern);
   const MatchProjection *Projection = Info ? Info->Projection : nullptr;
+  if (Projection &&
+      Projection->getKind() == MatchProjection::RangeDecompositionProjection) {
+    const auto *Decomposition = cast<DecompositionPattern>(Pattern);
+    for (auto [Child, Element] :
+         llvm::zip_equal(Instantiation->getDecompositionPatterns(Decomposition),
+                         Info->RangeElements)) {
+      if (!Element || !hasMatchPatternDeclarations(Child, Instantiation))
+        continue;
+      EmitMatchProjection(*Projection);
+      EmitMatchProjection(*Element);
+      EmitSelectedMatchPatternProjections(Child, Instantiation);
+    }
+    return;
+  }
   if (Projection)
     EmitMatchProjection(*Projection);
 
@@ -3523,6 +3537,8 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
         [&] { EmitCaseHandler(Case); }, MatchCandidateKind::Selection);
   };
 
+  ConditionalEvaluation Conditional(*this);
+  Conditional.begin(*this);
   EmitMatchDecisionTree(Decision, NoMatchBB, EmitCandidate);
   for (const SharedUnboundCaseAction &Action : SharedUnboundCaseActions) {
     if (!Action.Block)
@@ -3549,6 +3565,7 @@ RValue CodeGenFunction::EmitMatchSelectExpr(const MatchSelectExpr &S,
     EmitNoreturnRuntimeCallOrInvoke(CGM.getTerminateFn(), {});
     EmitBlock(SelectEndBB);
   }
+  Conditional.end(*this);
 
   if (IgnoreResult)
     return RValue::getIgnored();

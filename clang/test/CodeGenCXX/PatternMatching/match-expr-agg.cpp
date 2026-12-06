@@ -23,6 +23,8 @@ struct Result {
 // CHECK-NEXT:    [[TMP1:%.*]] = alloca ptr, align 8
 // CHECK-NEXT:    [[TMP2:%.*]] = alloca ptr, align 8
 // CHECK-NEXT:    [[C:%.*]] = alloca ptr, align 8
+// CHECK-NEXT:    [[COND_CLEANUP_SAVE:%.*]] = alloca ptr, align 8
+// CHECK-NEXT:    [[CLEANUP_COND:%.*]] = alloca i1, align 1
 // CHECK-NEXT:    store ptr [[S]], ptr [[S_ADDR]], align 8
 // CHECK-NEXT:    [[TMP3:%.*]] = load ptr, ptr [[S_ADDR]], align 8, !nonnull [[META1:![0-9]+]], !align [[META2:![0-9]+]]
 // CHECK-NEXT:    store ptr [[TMP3]], ptr [[TMP0]], align 8
@@ -35,6 +37,7 @@ struct Result {
 // CHECK-NEXT:    [[ARRAYIDX:%.*]] = getelementptr inbounds [2 x i32], ptr [[TMP6]], i64 0, i64 0
 // CHECK-NEXT:    [[TMP7:%.*]] = load i32, ptr [[ARRAYIDX]], align 4
 // CHECK-NEXT:    [[CMP:%.*]] = icmp eq i32 [[TMP7]], 0
+// CHECK-NEXT:    store i1 false, ptr [[CLEANUP_COND]], align 1
 // CHECK-NEXT:    br i1 [[CMP]], label %[[MATCH_DECISION_SUCCESS:.*]], label %[[MATCH_DECISION_FAILURE5:.*]]
 // CHECK:       [[MATCH_DECISION_SUCCESS]]:
 // CHECK-NEXT:    [[TMP8:%.*]] = load ptr, ptr [[TMP2]], align 8, !nonnull [[META1]], !align [[META2]]
@@ -63,6 +66,8 @@ struct Result {
 // CHECK-NEXT:    br label %[[MATCH_SELECT_SHARED_ACTION]]
 // CHECK:       [[MATCH_SELECT_SHARED_ACTION]]:
 // CHECK-NEXT:    [[EXCEPTION:%.*]] = call ptr @__cxa_allocate_exception(i64 4) #[[ATTR3:[0-9]+]]
+// CHECK-NEXT:    store ptr [[EXCEPTION]], ptr [[COND_CLEANUP_SAVE]], align 8
+// CHECK-NEXT:    store i1 true, ptr [[CLEANUP_COND]], align 1
 // CHECK-NEXT:    store i32 0, ptr [[EXCEPTION]], align 16
 // CHECK-NEXT:    call void @__cxa_throw(ptr [[EXCEPTION]], ptr @_ZTIi, ptr null) #[[ATTR4:[0-9]+]]
 // CHECK-NEXT:    unreachable
